@@ -14,17 +14,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Target OSes from docs/PLAN.md §7. M0 pins exact Node versions (PLAN §9).
+        # Target OSes from docs/PLAN.md §7.
         os: [ubuntu-latest, windows-latest, macos-latest]
-        node: [lts/*, lts/-1]
+        # Exact versions, pinned in M0 (2026-12-13): 26 = active LTS (Lithium), 24 = maintenance LTS (Krypton).
+        # Bump both when a new LTS line starts.
+        node: ['26.15.0', '24.24.0']
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          cache: npm
       - name: npm ci
-        if: hashFiles('package-lock.json') != ''
         run: npm ci
       - name: scripts/check
         shell: bash
