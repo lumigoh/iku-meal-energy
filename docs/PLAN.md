@@ -227,10 +227,12 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - the script has no URL other than eatiku.com.au, and no `GM_xmlhttpRequest`, `XMLHttpRequest`, `sendBeacon` or `WebSocket` (ACCEPTANCE F4)
     - no title-count pattern such as `(6 Pack)`, `Multi Pack` or `Three Pack` (B4)
     - in `test/**/*.test.mjs` only: no bare global `fetch(` call and no `https://eatiku` (F3). Fixtures and their README may name eatiku URLs. Tests use the origin `https://example.test`.
+    - `package.json` has no script other than `test` (F1)
+    - `LICENSE` exists and starts with "MIT License" (F6)
     - the fixture rule (F5) is written here but has nothing to check until M1 adds fixtures
   - `test/userscript.test.mjs`:
     - `require` in Node returns the section objects and calls no `GM_*`.
-    - Running the file in `node:vm` with a stub `GM_info`, stub `GM_*` functions, a stub `document` and a defined `module` throws nothing and leaves `module.exports` untouched. From M5 on, the same test also asserts that the stub `GM_registerMenuCommand` was called, which proves `main` ran.
+    - Running the file in `node:vm` with a stub `GM_info`, stub `GM_*` functions, a stub `document` and a defined `module` throws nothing and leaves `module.exports` untouched. From M5 on, the context also gets stubs for every other global `main` reads (`location`, `fetch`, `DOMParser`, `setTimeout`, `MutationObserver`), listed in one place in the test, and the test also asserts that the stub `GM_registerMenuCommand` was called, which proves `main` ran.
   - `.github/workflows/ci.yml`: on push and PR, a matrix of `ubuntu-latest`, `windows-latest`, `macos-latest` × Node active LTS and maintenance LTS. Each job runs `npm ci` then `bash scripts/check`.
   - `LICENSE` (MIT), and a `README.md` with install steps (open or paste the local `.user.js`).
   - Confirm linkedom's `MutationObserver` reports `childList`, `attributes` and `characterData` changes. M6 and M7 rely on it; if it doesn't, M0 adds a small write-counting test helper instead and notes it in the README.
@@ -327,6 +329,13 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 
 - **Goal:** product pages are fetched at most 4 at a time, once per handle, only on a cache miss, only accepted from the real product page, and cached for 7 days.
 - **Scope:** `cache` (storage adapter, clock, `CACHE_VERSION`, `clearCache`) and `createLoader` (queue, in-flight dedupe, product-identity check, 429 retry). The menu command is M5.
+  - `scripts/har-inflight.mjs <file.har>`, a dev tool for G11 and G12. It prints `requests=N max_inflight=M` for the product-page requests the script started in a HAR export. A request counts only if all of these hold:
+    - it goes to the host of the HAR's first document
+    - its path is exactly `/products/<handle>` (no extension, nothing after the handle, not under `/cdn/`)
+    - it has no `Sec-Purpose` or `Purpose: prefetch` request header
+    - its `_resourceType`, when present, is `fetch`
+
+    This leaves out the site's own link prefetches.
 - **Out of scope:** cards, menu registration.
 - **Pass/fail:** `node --test test/loader.test.mjs test/cache.test.mjs` passes. The tests use a fake fetch whose promises are resolved by hand (with `url`, `status`, `headers`), linkedom as `parseHtml`, a `Map` storage, a fake clock and a fake `sleep` that records its argument.
   - Max in flight is 4 across 93 handles, never 5.
@@ -344,6 +353,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - 429 twice → failure "Site is rate-limiting (429)", not cached, and no third fetch.
   - `clearCache` removes every `kj:` key and leaves other keys alone.
   - Every fetch URL equals `https://example.test/products/<handle>` for the injected origin.
+  - `node --test test/har-inflight.test.mjs` passes on a hand-made HAR (host `example.test`). It has a known overlap of 3 counted requests, plus overlapping requests that must not be counted: `/cdn/shop/products/x.jpg`, `/products/x.js`, `https://other.test/products/x`, and a `/products/y` sent with `Sec-Purpose: prefetch`. The expected `requests` and `max_inflight` are written in the test.
 - **Closes:** A5 (failure reasons), E1, E2, E3 (logic), F4 (code part), P3, P4, P5.
 
 ### M5: Pills on cards (page load)
@@ -352,8 +362,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 - **Scope:**
   - The pill part of `cards.process(card)`.
   - `main`: build the loader from browser globals, process the cards present at start, the real GM storage adapter, `GM_registerMenuCommand('Clear kJ cache')`.
-  - A card fixture `test/fixtures/cards/byop.html`, captured as raw HTML (as in M1) and trimmed from `/collections/build-your-own-pack`. It includes at least one card with no Site Badge, plus a search-result row (real if one can be captured, otherwise synthetic).
-  - `scripts/har-inflight.mjs <file.har>` prints `requests=N max_inflight=M` for the product-page requests in a HAR export (for G11 and G12). A product-page request is one to the host of the HAR's first document whose path is exactly `/products/<handle>`: no extension, nothing after the handle, not under `/cdn/`.
+  - A card fixture `test/fixtures/cards/byop.html`, saved from the live, rendered DOM of `/collections/build-your-own-pack` (the product grid's `outerHTML` once the page has settled, with the script turned off) and trimmed. Unlike product pages (M1), cards are processed in the live page, so the fixture must include markup the site's own scripts add, such as the wishlist heart. The fixture README records this. It includes at least one card with no Site Badge, plus a search-result row (real if one can be captured, otherwise synthetic).
 - **Out of scope:** the observer (M6), badge move and rename (M7).
 - **Pass/fail:**
   - `node --test test/cards.test.mjs` passes:
@@ -364,7 +373,6 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - loading, then ok, updates the same element
     - the search-result row is untouched
     - the pill contains no `button` or `input`
-  - `node --test test/har-inflight.test.mjs` passes on a hand-made HAR (host `example.test`). It has a known overlap of 3 product-page requests, plus overlapping `/cdn/shop/products/x.jpg`, `/products/x.js` and `https://other.test/products/x` requests that must not be counted. The expected `requests` and `max_inflight` are written in the test.
   - Manual (live), smoke test of the sandbox `fetch`: pills appear on `/collections/build-your-own-pack` in Violentmonkey and Tampermonkey on both Firefox and Chromium (all four).
   - Manual (live): rows A1, A5, D1, E3, F4, G1–G4, G11 and G12 in ACCEPTANCE.md pass in one browser.
 - **Closes:** A1, A2, A3 (DOM part), A5, B5 (no controls in the pill), D1, E3 (menu), F4 (live part), G1, G2, G3, G4, G11, G12.
@@ -441,7 +449,7 @@ Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture RE
 | The sandbox `fetch` behaves differently in Tampermonkey or Violentmonkey on Firefox or Chromium (relative URLs, cookies, CORS) | Medium | High | Always use an absolute same-origin URL built from the injected origin. Smoke-test all four combinations in M5, not only at M8. |
 | Shopify rate-limits the ~93 first-visit requests (429) | Low–medium | Medium | Max 4 in flight, one capped retry after `Retry-After`, and failures are never cached. |
 | A bot challenge, password page or redirect returns 2xx with no panel and would be cached as `none` for 7 days | Low | Medium: pills disappear for a week | The product-identity check makes it a load failure, which is never cached (P5). |
-| The observer loops because a pass rewrites something | Low | High: page hangs | Compare before every write, ignore mutations inside `ikue-` elements, and CI asserts a second pass records 0 mutations (P6). |
+| The observer loops because a pass rewrites something | Low | High: page hangs | Compare before every write; ignore only mutations inside `.ikue-pill` and attribute changes on `.ikue-bottom` itself (§2); CI asserts a second pass records 0 mutations (P6). |
 | Site scripts re-render cards or undo the badge move | Medium | Medium | `MutationObserver` plus idempotent `cards.process`. Covered by G9a and G9b. |
 | A long pill (`per serving · 12.5 servings`) reaches the heart on narrow cards | Medium | Medium: covers the wishlist button | The pill's `max-width` leaves room for the heart and wraps lines inside it. D5 checks at 768 and 1024 px. |
 | Moving `span.byp-card__diet` into `ikue-bottom` breaks site CSS or JS | Low | Medium | G8 checks interactions. Fallback: leave the Diet Label in place and position only the badge, with a measured overlap check. |
