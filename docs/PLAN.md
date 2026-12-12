@@ -14,18 +14,20 @@ This is not a rewrite or a port, so there are no characterization tests or parit
 
 ## 2. Architecture
 
-The whole script is one file with labelled sections. Each section is a small set of functions with one job. Only `main` touches globals (`document`, `fetch`, `GM_*`). Every other function receives the document, element, storage, fetch function or clock it needs as an argument, so Node can test it with fakes and linkedom ([ADR 0005](adr/0005-parse-with-domparser-test-with-linkedom.md)).
+The whole script is one file with labelled sections. Each section is a small set of functions with one job. Only `main` touches globals (`document`, `location`, `fetch`, `DOMParser`, `setTimeout`, `GM_*`). Every other function receives what it needs as an argument: the document or element, a storage adapter, a fetch function, the origin, an HTML parser, a clock or a sleep function. That way Node can test it with fakes and linkedom ([ADR 0005](adr/0005-parse-with-domparser-test-with-linkedom.md)).
 
 ```
                           iku-meal-energy.user.js
  ┌───────────────────────────────────────────────────────────────────────┐
- │ main (browser only)                                                   │
- │   GM storage, fetch, MutationObserver, GM_registerMenuCommand         │
+ │ main (only when GM_info exists)                                       │
+ │   location.origin, fetch, DOMParser, setTimeout, GM storage,          │
+ │   MutationObserver, GM_registerMenuCommand                            │
  │        │                    │                          │              │
  │        ▼                    ▼                          ▼              │
  │   cards ◄──────────── loader ───────────► cache        menu           │
- │   find, pill,       (queue ≤4, fetch,    (7 days,    "Clear kJ cache" │
- │   badges            DOMParser)            version)                    │
+ │   find, pill,       (queue ≤4, dedupe,   (7 days,    "Clear kJ cache" │
+ │   badges            429 retry, page      version)                     │
+ │                     identity check)                                   │
  │        ▲                    │                                         │
  │        │                    ▼                                         │
  │     format ◄──── correct ◄──── panel                                  │
@@ -33,33 +35,53 @@ The whole script is one file with labelled sections. Each section is a small set
  │    tooltip)      Errors)      Nutrition Panel)                        │
  │                                                                       │
  │ export guard: module.exports = {panel, correct, format, cache,        │
- │                                 loader, cards} when run by Node       │
+ │               loader, cards} only when GM_info is absent (Node)       │
  └───────────────────────────────────────────────────────────────────────┘
 ```
 
 | Section | Job | Input → output | ADR |
 |---|---|---|---|
-| `panel` | Find the element under "Nutrition information" and parse its `textContent`. | `Document` → `{kind: 'none'}` (no panel, or no figures) / `{kind: 'unreadable'}` (mentions kJ but no layout matches) / `{kind: 'ok', servingKj, per100Kj, servingSize, unit, servings, servingCal?}` | 0001, 0005 |
-| `correct` | Detect and correct **Panel Errors**. | parsed panel → `{servingKj, servingSize, unit, servings, correction?}` | 0004 |
-| `format` | Build the pill lines and tooltip text. Does all the rounding and thousands separators. | corrected figures → `{line1, line2?, tooltip}`; also the loading and `? kJ` states | 0002 |
+| `panel` | Find the element under "Nutrition information" and parse its `textContent`. A layout matches only if it accounts for every kJ figure in the panel text. Results outside the sanity bounds below are `unreadable`. | `Document` → `{kind: 'none'}` (no panel, or no figures) / `{kind: 'unreadable'}` / `{kind: 'ok', servingKj, per100Kj, servingSize, unit, sizePrinted, servings, servingCal?}` | 0001, 0005 |
+| `correct` | Detect and correct **Panel Errors** with the formulas below. | parsed panel → `{servingKj, servingSize, unit, servings, correction?: {field: 'kJ' \| 'size', printed}}` | 0004 |
+| `format` | Build the pill lines and tooltip text. Does all rounding and number formatting. | corrected figures → `{line1, line2?, tooltip}`; also the loading and `? kJ` states | 0002 |
 | `cache` | Store one entry per product handle. Expire entries after 7 days, and ignore entries with another `CACHE_VERSION`. | storage adapter + clock | 0001 |
-| `loader` | Queue product-page requests, at most 4 in flight, only on a cache miss. Parse responses with `DOMParser`. | handle → result (via cache, or fetch + `panel` + `correct`) | 0001, 0005 |
-| `cards` | Find `div.byp-card.product-card` cards, add or update the pill, and move and rename the **Site Badge**. Running it again on the same card changes nothing. | `Element` → DOM changes | 0002, 0003 |
-| `main` | Wire it up: process existing cards, watch for new or re-rendered ones, register the menu command. | globals | — |
+| `loader` | Queue product-page requests: at most 4 in flight, only on a cache miss, one request per handle at a time. Check the response is the product's own page, retry once on 429, parse, and cache. | `createLoader({fetch, origin, parseHtml, cache, sleep, limit: 4})`; `load(handle)` → result | 0001, 0005 |
+| `cards` | Find `div.byp-card.product-card` cards, add or update the pill, and move and rename the **Site Badge**. Every write is skipped when the DOM already has that value, so processing a card a second time makes zero DOM mutations. | `Element` → DOM changes | 0002, 0003 |
+| `main` | Wire it up: build the loader from browser globals, process existing cards, watch for new or re-rendered ones, register the menu command. | globals | — |
 
-**Data flow.** `main` finds the cards. `cards` reads each card's `a.byp-card__image-link[data-handle]` and shows `… kJ`, then asks `loader` for that handle. `loader` returns a cached result, or queues `fetch(new URL('/products/' + handle, location.origin))` on the site's own origin. It parses the page with `DOMParser`, runs `panel` and then `correct`, and stores the result. `cards` then renders it through `format`, or removes the pill for `kind: 'none'`.
+**Export guard.** The file ends with `if (typeof GM_info !== 'undefined') main(); else if (typeof module === 'object' && module.exports) module.exports = {…};`. The script therefore starts only inside a userscript manager, even if a page happens to define `module`, and Node only ever gets the exports.
 
-**What gets cached.** `ok`, `none` and `unreadable` results are cached. Load failures (network errors, non-2xx responses) are never cached, so they show `? kJ` with the reason and are tried again on the next visit. Each entry carries `CACHE_VERSION`. Changing the parser or the correction rules bumps it, so an updated script reads every panel again.
+**Data flow.** `main` finds the cards. `cards` reads each card's `a.byp-card__image-link[data-handle]` and shows `… kJ`, then calls `loader.load(handle)`.
+- If the handle is cached, the loader returns the cached result.
+- If a request for the handle is already in flight, it returns that same promise. Two cards for one product, or the observer re-running, make one request.
+- Otherwise it queues `fetch(new URL('/products/' + handle, origin))`, calls `parseHtml(text)`, then runs `panel` and `correct`, and caches the result.
+
+`cards` then renders the result through `format`, or removes the pill for `kind: 'none'`. `main` passes in `origin = location.origin`, `parseHtml = html => new DOMParser().parseFromString(html, 'text/html')` and `sleep = ms => new Promise(r => setTimeout(r, ms))`.
+
+**Is it really the product page?** A 2xx response counts only if both of these hold:
+- `response.url`'s path is `/products/<handle>`.
+- The parsed document identifies itself as that product. M1 picks the marker from the fixtures (`link[rel=canonical]` ending in `/products/<handle>`, or `meta[property="og:type"][content="product"]`) and records it in `test/fixtures/README.md`.
+
+Anything else (a bot challenge, a password page, a redirect) is a load failure with the reason "Not a product page". It is never cached as `none`.
+
+**Rate limiting.** On a 429 the loader waits `Retry-After` seconds, capped at 10 s (2 s if the header is missing or unreadable), then tries once more. A second 429 is a load failure: "Site is rate-limiting (429)".
+
+**What gets cached.** `ok`, `none` and `unreadable` results from a real product page are cached. Load failures (network errors, non-2xx, not a product page, repeated 429) are never cached, so they show `? kJ` with the reason and are tried again on the next visit. Each entry carries `CACHE_VERSION`. Changing the parser or the correction rules bumps it, so an updated script reads every panel again.
 
 **Storage.** There is one GM value per product, `kj:<handle>` → `{v, at, result}`. "Clear kJ cache" deletes every `kj:` key it finds with `GM_listValues`. Per-key storage keeps two open tabs from overwriting each other's results.
 
-**Keeping up with the page.** A `MutationObserver` on `document.body` runs `cards` on any card that is added or changed. Tabs, filters and sort can re-render cards or show hidden ones, and the site's own scripts may put badges back. Because processing a card twice changes nothing, the observer can call it as often as needed. The observer ignores mutations made by the script itself, which is easy to do because the script marks its own elements with an `ikue-` class prefix.
+**Keeping up with the page.** A `MutationObserver` on `document.body` runs `cards.process` on any card that is added or changed. Tabs, filters and sort can re-render cards or show hidden ones, and the site's own scripts may put badges back. Two things stop the observer looping:
+1. `cards.process` writes nothing when the card is already right (compare before every write, move only what isn't in place).
+2. Mutations whose targets are inside an `ikue-` element are ignored.
+
+The renamed **Site Badge** is a site element. Its text is written only when it still reads "Best Seller" or "Air Fryer", so a second pass leaves it alone.
 
 **Card layout** ([ADR 0003](adr/0003-move-and-shorten-site-badges.md), refined here):
-- The pill goes into the site's own top-left `.byp-card__badges` container. It uses the site's `byp-badge` class, so it picks up the site's label style, plus an `ikue-pill` modifier for the two-line form. The tooltip is the native `title` attribute.
-- The **Site Badge** moves into a new `div.ikue-bottom` row at the bottom of `.byp-card__media`, together with the `span.byp-card__diet` **Diet Label**. Its text is renamed: "Best Seller" → "Top", "Air Fryer" → "Air-fry".
-- `ikue-bottom` is a flex row with `flex-wrap: wrap-reverse; justify-content: space-between`, with the **Diet Label** first. When the two labels fit, they sit bottom-left and bottom-right. When they don't fit (narrow card, zoom, large fonts), the badge wraps onto a line above the Diet Label, at the left. Plain CSS handles this, with no measuring in JavaScript. A card with no Diet Label gets `ikue-bottom--solo` (`justify-content: flex-end`), so its badge stays bottom-right.
-- The script doesn't touch the heart (top-right), the image link, "Add to cart" or the quantity buttons.
+- **Pill.** It goes into the site's own top-left `.byp-card__badges` container. It uses the site's `byp-badge` class, so it picks up the site's label style, plus an `ikue-pill` modifier for the two-line form. The tooltip is the native `title` attribute. A `max-width` leaves room for the heart at top-right; if a line doesn't fit, it wraps inside the pill rather than running under the heart.
+- **Which badge moves.** `moveBadge` only ever selects `.byp-badge:not(.ikue-pill)`, so the pill is never treated as a **Site Badge**.
+- **Bottom row.** The **Site Badge** moves into a new `div.ikue-bottom` row at the bottom of `.byp-card__media`, together with the `span.byp-card__diet` **Diet Label**. Its text is renamed: "Best Seller" → "Top", "Air Fryer" → "Air-fry".
+- **When the labels don't fit.** `ikue-bottom` is a flex row with `flex-wrap: wrap-reverse; justify-content: space-between`, with the **Diet Label** first. When the two labels fit, they sit bottom-left and bottom-right. When they don't fit (narrow card, zoom, large fonts), the badge wraps onto a line above the Diet Label, at the left. Plain CSS handles this, with no measuring in JavaScript. A card with no Diet Label gets `ikue-bottom--solo` (`justify-content: flex-end`), so its badge stays bottom-right.
+- **Untouched.** The script doesn't touch the heart (top-right), the image link, "Add to cart" or the quantity buttons.
 
 **Header** (checked by `scripts/lint-userscript.mjs`):
 - `@match https://eatiku.com.au/*` and `https://www.eatiku.com.au/*`
@@ -67,16 +89,27 @@ The whole script is one file with labelled sections. Each section is a small set
 - `@run-at document-idle`, `@noframes`, `@license MIT`, `@version`
 - No `@require`, `@connect`, `@updateURL`, `@downloadURL` or `GM_xmlhttpRequest`.
 
+### Panel rules (ADR 0004, with the formulas this plan pins down)
+
+- **Calculated kJ:** `calcKj = per100Kj × servingSize / 100`.
+- **Panel Error:** `|servingKj − calcKj| > 0.10 × calcKj`. If `per100Kj` or `servingSize` is 0, there is no check.
+- **Calories agree with figure X:** `|servingCal × 4.184 − X| ≤ 0.10 × X`.
+- **Outcomes:**
+  - agree with `calcKj` only → `servingKj = calcKj`, correction `{field: 'kJ'}`
+  - agree with `servingKj` only, or no Calories, or agree with both or neither → keep `servingKj`, `servingSize = servingKj / per100Kj × 100`, correction `{field: 'size'}`
+- **Sanity bounds** (outside them → `unreadable`): `0 ≤ servingKj ≤ 10,000`; `0 ≤ per100Kj ≤ 4,000` (pure fat is ~3,700); `0 < servingSize ≤ 2,000`; `0 < servings ≤ 100`.
+
 ## 3. Stack
 
 | Choice | Why | ADR / source |
 |---|---|---|
 | One plain JavaScript `.user.js` file, no build step | Brief constraint | Brief |
 | Runs in Violentmonkey and Tampermonkey, on Firefox and Chromium | Brief constraint | Brief |
-| `fetch` of same-origin product pages, `DOMParser` | The nutrition figures are only in the product-page HTML; the browser can parse it natively. | 0001, 0005 |
+| `fetch` of same-origin product pages, `DOMParser` (both passed in by `main`) | The nutrition figures are only in the product-page HTML; the browser can parse it natively. | 0001, 0005 |
 | `GM_getValue` / `GM_setValue` / `GM_deleteValue` / `GM_listValues` | Results cached in the userscript manager's storage | Brief, 0001 |
 | `GM_registerMenuCommand` | "Clear kJ cache" | Brief |
 | `MutationObserver` | Tabs, filters and sort re-render cards | Brief (Done looks like) |
+| `Intl.NumberFormat('en-AU')` | Thousands separators that don't depend on the browser's language | Brief (`2,410`) |
 | Node active LTS with `node:test` and `node:assert` | Tests use Node's built-in runner | Brief |
 | linkedom (devDependency only) | A DOM for Node tests | 0005 |
 | GitHub Actions | CI for the private repo `iku-meal-energy` | Brief |
@@ -84,7 +117,12 @@ The whole script is one file with labelled sections. Each section is a small set
 
 ## 4. UI
 
-This section includes [mockup.md](mockup.md). One refinement: the brief and ADR 0003 say the badge stacks "above the Diet Label, bottom-left" when the two don't fit. This plan makes that happen with a CSS `wrap-reverse` flex row (see Architecture) instead of measuring widths in JavaScript. The layout is unchanged from the mockup.
+This section includes [mockup.md](mockup.md), with three refinements:
+1. The badge stacks above the Diet Label using a CSS `wrap-reverse` flex row instead of measured widths (ADR 0003 says *what*, this says *how*).
+2. Two tooltip variants the mockup doesn't show: a single-serving product, and a corrected serving size. Their wording follows the brief's kJ example.
+3. The pill's `max-width` keeps it clear of the heart.
+
+The card layout itself is unchanged from the mockup.
 
 ### Single serving
 
@@ -97,6 +135,9 @@ This section includes [mockup.md](mockup.md). One refinement: the brief and ADR 
 │ (Protein Rich)        (Top)  │
 └──────────────────────────────┘
   Rich Mushroom & Super Spinach Fettuccine
+
+Tooltip:
+  Per serving: 2,410 kJ · 400 g
 ```
 
 ### More than one serving
@@ -119,11 +160,26 @@ Tooltip:
 
 ### Corrected Panel Error (tooltip)
 
+The kJ was wrong (Maple Kick):
+
 ```
   Per serving: 852 kJ · 40 g
   Whole pack: 3 servings = 2,556 kJ · 120 g
   Corrected: panel says 2,852 kJ per serving
 ```
+
+The serving size was wrong (IKU Protein Mix Snacks, then Immunity Shot (Three Pack)):
+
+```
+  Per serving: 892 kJ · 40 g
+  Whole pack: 3 servings = 2,676 kJ · 120 g
+  Corrected: panel says 360 g per serving
+
+  Per serving: 97 kJ · 50 mL
+  Corrected: panel says 300 mL per serving
+```
+
+(Whole-pack figures above assume the servings counts in the brief. Tests take them from the fixtures.)
 
 ### Badges don't fit side by side (fallback)
 
@@ -147,10 +203,13 @@ Tooltip:
 
 ### Number rules (from the brief and ADRs 0002 and 0004)
 
-- kJ is a whole number with a thousands separator (`2,410`).
-- A printed **Serving Size** shows as printed. A size with no unit is grams. A worked-out size is rounded to a whole g/mL.
-- **Pack Energy** and pack weight are multiplied from unrounded figures, then rounded.
-- A fractional **Servings per Pack** prints as given (`12.5 servings`). Line 2 appears only when the count is > 1.
+- All numbers use `Intl.NumberFormat('en-AU')` grouping, so kJ shows as `2,410` and a pack size as `1,000 mL` (Bonsoy: 5 × 200 mL).
+- kJ is always a whole number.
+- A printed **Serving Size** keeps its printed digits, decimals included (`62.5 g`). A size with no unit is grams. A worked-out size is rounded to a whole g/mL.
+- **Pack Energy** and pack weight are multiplied from unrounded figures, then rounded to whole numbers.
+- A fractional **Servings per Pack** prints as given (`12.5 servings`).
+- Line 2 and the tooltip's "Whole pack" line appear only when **Servings per Pack** > 1.
+- The "Corrected" line is the last tooltip line, and only appears after a correction.
 
 ## 5. Milestones
 
@@ -160,31 +219,34 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 
 - **Goal:** the repo builds, lints and tests on every CI runner before any real code is written.
 - **Scope:**
-  - `iku-meal-energy.user.js`: the full header, empty labelled sections, the Node export guard, and a `main` that runs only inside a userscript manager.
+  - `iku-meal-energy.user.js`: the full header, empty labelled sections, the export guard (§2), and an empty `main`.
   - `package.json` (private, `devDependencies: {linkedom}`, `"test": "node --test"`) and `package-lock.json`.
   - `scripts/check` (bash) runs `node --check iku-meal-energy.user.js`, then `node scripts/lint-userscript.mjs`, then `node --test`.
-  - `scripts/lint-userscript.mjs` checks, failing on the first broken rule:
+  - `scripts/lint-userscript.mjs`, failing on the first broken rule:
     - the header rules in §2, and that `@version` equals `package.json`'s `version`
     - the script has no URL other than eatiku.com.au, and no `GM_xmlhttpRequest`, `XMLHttpRequest`, `sendBeacon` or `WebSocket` (ACCEPTANCE F4)
-    - no product handle or kJ value from `test/fixtures/` appears in the script (F5)
     - no title-count pattern such as `(6 Pack)`, `Multi Pack` or `Three Pack` (B4)
-    - no file under `test/` calls `fetch(` or names `https://eatiku` (F3)
-  - `test/userscript.test.mjs`: loading the file in Node exports the section objects and starts nothing (no `GM_*` calls, no DOM access).
+    - in `test/**/*.test.mjs` only: no bare global `fetch(` call and no `https://eatiku` (F3). Fixtures and their README may name eatiku URLs. Tests use the origin `https://example.test`.
+    - the fixture rule (F5) is written here but has nothing to check until M1 adds fixtures
+  - `test/userscript.test.mjs`:
+    - `require` in Node returns the section objects and calls no `GM_*`.
+    - Running the file in `node:vm` with a stub `GM_info`, stub `GM_*` functions, a stub `document` and a defined `module` throws nothing and leaves `module.exports` untouched. From M5 on, the same test also asserts that the stub `GM_registerMenuCommand` was called, which proves `main` ran.
   - `.github/workflows/ci.yml`: on push and PR, a matrix of `ubuntu-latest`, `windows-latest`, `macos-latest` × Node active LTS and maintenance LTS. Each job runs `npm ci` then `bash scripts/check`.
   - `LICENSE` (MIT), and a `README.md` with install steps (open or paste the local `.user.js`).
+  - Confirm linkedom's `MutationObserver` reports `childList`, `attributes` and `characterData` changes. M6 and M7 rely on it; if it doesn't, M0 adds a small write-counting test helper instead and notes it in the README.
 - **Out of scope:** any parsing or DOM behaviour.
 - **Pass/fail:**
   - `bash scripts/check` exits 0 locally.
   - CI is green in all 6 matrix jobs.
   - Breaking a header rule (for example adding `@updateURL`) makes `scripts/check` exit non-zero. Verify once, then revert.
   - The script installs in Violentmonkey on Firefox and the eatiku.com.au console shows no errors.
-- **Closes:** F1, F5, F6, F7.
+- **Closes:** F1, F3 (lint part), F4 (lint part), F6, F7, P1.
 
 ### M1: Read the Nutrition Panel
 
-- **Goal:** `panel.read(doc)` returns the right figures for every known layout.
+- **Goal:** `panel.read(doc)` returns the right figures for every known layout, and `unreadable` rather than a wrong number for anything it can't account for.
 - **Scope:**
-  - Save product pages from the live site into `test/fixtures/products/`, trimmed to `<main>`, with each file's URL and capture date listed in `test/fixtures/README.md`. One manual capture.
+  - Save product pages from the live site into `test/fixtures/products/`, trimmed to `<main>` plus the `<head>` elements used for the product-identity check. Record each file's URL, capture date and handle in `test/fixtures/README.md`. One manual capture.
   - Fixtures needed:
     - Fettuccine (layout 1, size without a unit)
     - one layout-2 product
@@ -192,104 +254,146 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - one layout-4 juice
     - one pickled jar (12.5 servings)
     - Calming Chickpea Korma – To Share
+    - Cacao Cocoa Sago Cup (6 Pack), whose panel describes one cup
     - Maple Kick, IKU Protein Mix Snacks, Immunity Shot (Three Pack)
     - a merch item (no panel)
     - Multi Pack Mix Juice (heading, no figures)
-    - one synthetic "unrecognised layout" made from a real page with its panel text rearranged, marked as synthetic in the README
-  - `test/panel.test.mjs` uses linkedom on each fixture.
+    - three synthetic files, each marked synthetic in the README:
+      - "unrecognised layout": a real page with its panel text rearranged
+      - "partial match": a layout-1 panel with an extra kJ figure
+      - "out of bounds": a layout-1 panel with 99,999 kJ
+  - Pick the product-identity marker (§2) from what all real fixtures share, and record it in the README.
+  - Turn on the F5 lint rule. It fails if any fixture handle, or any whole number of 3 or more digits printed next to "kJ" in a fixture panel, appears as a whole-number token in the script. Constants the script needs go in an explicit allowlist inside the lint file.
+  - `test/panel.test.mjs` uses linkedom on each fixture. `test/lint.test.mjs` runs the lint against temporary copies of the script.
 - **Out of scope:** Panel Error correction, formatting.
-- **Pass/fail:** `node --test test/panel.test.mjs` passes with at least one assertion per fixture above:
-  - Fettuccine → `servingKj 2410, servingSize 400, unit 'g', servings 1, servingCal 577`
-  - Korma → `servings 2, servingSize 250`
-  - pickled jar → `servings 12.5`
-  - Bonsoy → `unit 'mL', servings 5`, no Calories
-  - merch and Multi Pack Mix Juice → `kind 'none'`
-  - synthetic → `kind 'unreadable'`
-- **Closes:** A3, A4 (parser part), F3, G5 (layouts, fractional, no panel, no figures, unrecognised).
+- **Pass/fail:**
+  - `node --test test/panel.test.mjs` passes with at least one named assertion per fixture:
+    - Fettuccine → `servingKj 2410, servingSize 400, unit 'g', servings 1, servingCal 577`
+    - Korma → `servings 2, servingSize 250`
+    - Sago Cup → `servings 1`
+    - pickled jar → `servings 12.5`
+    - Bonsoy → `unit 'mL', servings 5`, no Calories
+    - merch and Multi Pack Mix Juice → `kind 'none'`
+    - all three synthetic files → `kind 'unreadable'`
+  - `node --test test/lint.test.mjs` passes:
+    - a copy with `2410` planted → lint fails
+    - a copy with a fixture handle planted → lint fails
+    - the real script → lint passes
+- **Closes:** A2 (parser part), A3, A4 (parser part), B4 (Sago Cup fixture), F3, F5, P2, G5 (layouts, fractional, no panel, no figures, unrecognised).
 
 ### M2: Correct Panel Errors
 
-- **Goal:** `correct()` applies ADR 0004 exactly.
-- **Scope:**
-  - The 10% mismatch test.
-  - Calories "agree" when Cal × 4.184 is within 10%. Agreeing with both figures or neither counts as no Calories.
-  - The three outcomes, and the `correction` note.
+- **Goal:** `correct()` applies ADR 0004 with the formulas in §2.
+- **Scope:** the mismatch test, the Calories-agreement test, the outcomes and the `correction` record.
 - **Out of scope:** text formatting.
 - **Pass/fail:** `node --test test/correct.test.mjs` passes:
-  - Maple Kick fixture → `servingKj 852, servingSize 40`, correction "kJ"
-  - Protein Mix → `892, 40`, correction "size"
-  - Immunity Shot → `97, 50 mL`, correction "size"
+  - Maple Kick fixture → `servingKj 852, servingSize 40`, correction `{field: 'kJ', printed: 2852}`
+  - Protein Mix → `892, 40 g`, correction `{field: 'size', printed: 360}`
+  - Immunity Shot → `97, 50 mL`, correction `{field: 'size', printed: 300}`
   - Fettuccine → unchanged, no correction
-  - synthetic cases: within 10% (no correction); Calories agree with both; Calories agree with neither
+  - synthetic cases:
+    - a 9% mismatch → no correction
+    - an 11% mismatch → correction
+    - Calories agree with both figures → size worked out
+    - Calories agree with neither figure → size worked out
+    - `per100Kj` 0 → no check
 - **Closes:** C1, C2, C3, G5 (Panel Error part).
 
 ### M3: Format the pill and tooltip
 
-- **Goal:** `format()` produces the exact strings in the brief and the mockup.
-- **Scope:** line 1, line 2, the tooltip lines, the "Corrected" line, the loading and `? kJ` states, and the number rules in §4.
+- **Goal:** `format()` produces the exact strings in §4.
+- **Scope:** line 1, line 2, all tooltip variants, the "Corrected" lines, the loading and `? kJ` states, and the number rules in §4. `test/pipeline.test.mjs` runs fixtures through `panel` → `correct` → `format`.
 - **Out of scope:** the DOM.
-- **Pass/fail:** `node --test test/format.test.mjs` asserts exact strings:
-  - `2,410 kJ · 400 g` with no line 2
-  - `2,080 kJ · 250 g` / `per serving · 2 servings` / tooltip `Per serving: 2,080 kJ · 250 g` + `Whole pack: 2 servings = 4,160 kJ · 500 g`
-  - `12.5 servings`
-  - Maple Kick tooltip including `Corrected: panel says 2,852 kJ per serving`
+- **Pass/fail:** `node --test test/format.test.mjs test/pipeline.test.mjs` asserts exact strings:
+  - Fettuccine → `2,410 kJ · 400 g`, no line 2, tooltip exactly `Per serving: 2,410 kJ · 400 g`
+  - Korma → `2,080 kJ · 250 g` / `per serving · 2 servings` / tooltip `Per serving: 2,080 kJ · 250 g` + `Whole pack: 2 servings = 4,160 kJ · 500 g`
+  - Bonsoy → whole pack `… · 1,000 mL`
+  - pickled jar → `per serving · 12.5 servings`
+  - Sago Cup (6 Pack) → no line 2 and no "Whole pack" line, whatever its title says
+  - Maple Kick → last tooltip line `Corrected: panel says 2,852 kJ per serving`
+  - Protein Mix → `Corrected: panel says 360 g per serving`
+  - Immunity Shot → `Corrected: panel says 300 mL per serving`
+  - a synthetic decimal kJ → rounded after multiplying
+  - a worked-out size → rounded to a whole g/mL
   - `… kJ`; `? kJ` with `Couldn't read the nutrition panel`; `? kJ` with a load-failure reason
-  - no output ever contains "Cal" or "kcal"
-- **Closes:** A4 (text), A5 (text), B1–B5, C4 (text).
+  - no output matches `/cal/i`
+  - formatting matches with the process locale set to `de-DE` (the separator is pinned)
+- **Closes:** A4 (text), A5 (text), B1–B5, C4, G5 (unrecognised → `? kJ`).
 
-### M4: Loader, cache and menu command
+### M4: Loader and cache
 
-- **Goal:** product pages are fetched at most 4 at a time, only on a cache miss, and cached for 7 days.
-- **Scope:**
-  - `cache` with a storage adapter, a clock and `CACHE_VERSION`.
-  - The `loader` queue.
-  - `clearCache` and its menu wiring.
-  - If the site answers 429, wait for `Retry-After` and try once more, then show `? kJ`.
-- **Out of scope:** cards.
-- **Pass/fail:** `node --test test/loader.test.mjs test/cache.test.mjs` passes, using a fake fetch with manually resolved promises, a `Map` storage and a fake clock:
-  - Max in flight is ≤ 4 across 93 handles, and exactly 4 at peak.
+- **Goal:** product pages are fetched at most 4 at a time, once per handle, only on a cache miss, only accepted from the real product page, and cached for 7 days.
+- **Scope:** `cache` (storage adapter, clock, `CACHE_VERSION`, `clearCache`) and `createLoader` (queue, in-flight dedupe, product-identity check, 429 retry). The menu command is M5.
+- **Out of scope:** cards, menu registration.
+- **Pass/fail:** `node --test test/loader.test.mjs test/cache.test.mjs` passes. The tests use a fake fetch whose promises are resolved by hand (with `url`, `status`, `headers`), linkedom as `parseHtml`, a `Map` storage, a fake clock and a fake `sleep` that records its argument.
+  - Max in flight is 4 across 93 handles, never 5.
   - A cached handle makes 0 fetches.
+  - `load('x')` twice while the first is in flight → 1 fetch, both calls resolve to the same result.
   - An entry is a hit at 7 d − 1 ms and a miss at 7 d + 1 ms.
   - A `CACHE_VERSION` mismatch is a miss.
-  - `none` and `unreadable` are cached; a fetch rejection and a 500 response are not.
+  - `none` and `unreadable` from a real product page are cached.
+  - A fetch rejection, a 500, and a 200 whose page fails the identity check are not cached.
+  - The identity-failure reason is "Not a product page".
+  - 429 handling:
+    - 429 with `Retry-After: 3` → sleeps 3,000 ms, then retries once.
+    - `Retry-After: 120` → sleeps 10,000 ms.
+    - No header → sleeps 2,000 ms.
+    - 429 twice → failure "Site is rate-limiting (429)", not cached, and no third fetch.
   - `clearCache` removes every `kj:` key and leaves other keys alone.
-  - One request goes to the same origin per handle, and only to `/products/<handle>`.
-- **Closes:** E1, E2, E3 (logic), F4 (code part).
+  - Every fetch URL equals `https://example.test/products/<handle>` for the injected origin.
+- **Closes:** A5 (failure reasons), E1, E2, E3 (logic), F4 (code part), P3, P4, P5.
 
-### M5: Pills on cards
+### M5: Pills on cards (page load)
 
-- **Goal:** every card on every page gets the right pill state, and keeps it through tabs, filters and sort.
+- **Goal:** every card present at page load on BYOP gets the right pill, and the menu command works.
 - **Scope:**
-  - `cards.process(card)` for the pill.
-  - `main`: process cards at start, the `MutationObserver`, the real GM storage adapter, the menu command.
-  - A card fixture `test/fixtures/cards/byop.html`, trimmed from `/collections/build-your-own-pack` and including a search-result row if one can be captured.
-- **Out of scope:** badge move and rename (M6).
+  - The pill part of `cards.process(card)`.
+  - `main`: build the loader from browser globals, process the cards present at start, the real GM storage adapter, `GM_registerMenuCommand('Clear kJ cache')`.
+  - A card fixture `test/fixtures/cards/byop.html`, trimmed from `/collections/build-your-own-pack`, plus a search-result row (real if one can be captured, otherwise synthetic).
+  - `scripts/har-inflight.mjs <file.har>` prints the largest number of overlapping `/products/` requests in a HAR export (for G12).
+- **Out of scope:** the observer (M6), badge move and rename (M7).
 - **Pass/fail:**
   - `node --test test/cards.test.mjs` passes:
-    - processing inserts exactly one `.ikue-pill` into `.byp-card__badges`, and processing again leaves one
+    - processing inserts exactly one `.ikue-pill` into `.byp-card__badges`, with class `byp-badge`
+    - processing again leaves one
     - `kind 'none'` leaves no pill
     - loading, then ok, updates the same element
-    - non-card markup (search rows) is untouched
-  - Manual (live), in Violentmonkey and Tampermonkey on both Firefox and Chromium (all four), as a smoke test of the sandbox `fetch`: pills appear on `/collections/build-your-own-pack`.
-  - Manual (live): rows G1–G4, G9, G10, G11 and G12 in ACCEPTANCE.md pass in one browser.
-- **Closes:** A1, A2, A5, D1 (position), G1, G2, G3, G4, G9, G10, G11, G12, E3 (menu), F4 (live part).
+    - the search-result row is untouched
+    - the pill contains no `button` or `input`
+  - `node --test test/har-inflight.test.mjs` passes on a hand-made HAR with a known overlap of 3.
+  - Manual (live), smoke test of the sandbox `fetch`: pills appear on `/collections/build-your-own-pack` in Violentmonkey and Tampermonkey on both Firefox and Chromium (all four).
+  - Manual (live): rows A1, A5, D1, E3, F4, G1–G4, G11 and G12 in ACCEPTANCE.md pass in one browser.
+- **Closes:** A1, A2, A3 (DOM part), A5, B5 (no controls in the pill), D1, E3 (menu), F4 (live part), G1, G2, G3, G4, G11, G12.
 
-### M6: Move and rename Site Badges
+### M6: Keeping up with the page
+
+- **Goal:** pills survive tabs, filters and sort, and appear on the home page and `/collections/all`.
+- **Scope:** the `MutationObserver` in `main`, the "ignore our own mutations" rule, and the compare-before-write rule for the pill.
+- **Out of scope:** badges (M7).
+- **Pass/fail:**
+  - `node --test test/cards.test.mjs` passes the new cases:
+    - with a linkedom `MutationObserver` attached, a second `process(card)` records 0 mutation records
+    - removing a card and inserting a fresh copy, then running the observer callback, gives the new card one pill
+  - Manual (live): G9a and G10 pass.
+- **Closes:** G9a, G10, P6 (pill part).
+
+### M7: Move and rename Site Badges
 
 - **Goal:** the layout in ADR 0003 and the mockup.
-- **Scope:** `cards.moveBadge(card)`, the `ikue-bottom` row and its CSS, renaming the badges, and the solo case.
+- **Scope:** `cards.moveBadge(card)`, the `ikue-bottom` row and its CSS, renaming the badges, the solo case, and the pill's `max-width`.
 - **Out of scope:** pill contents.
 - **Pass/fail:**
   - `node --test test/badges.test.mjs` passes:
     - "Best Seller" → "Top", "Air Fryer" → "Air-fry", "New" unchanged
     - the badge and Diet Label end up inside `.ikue-bottom`, Diet Label first
     - `ikue-bottom--solo` appears when there is no Diet Label
-    - processing twice leaves one row and one badge
-    - an untouched site badge re-inserted by the site is moved again
-  - Manual (live): rows D1–D4, G6, G7 and G8 pass.
-- **Closes:** D1 (style), D2, D3, D4, G6, G7, G8.
+    - after `moveBadge`, the pill is still in `.byp-card__badges` with its text unchanged, and is not in `.ikue-bottom`
+    - with a linkedom `MutationObserver` attached, a second full `process(card)` (pill and badges) records 0 mutation records
+    - a "Best Seller" badge re-inserted by the site is moved and renamed again
+  - Manual (live): rows D2–D5, G6, G7, G8 and G9b pass.
+- **Closes:** D2, D3, D4, D5, G6, G7, G8, G9b, P6 (badge part), P7.
 
-### M7: Cross-browser sign-off and v1.0.0
+### M8: Cross-browser sign-off and v1.0.0
 
 - **Goal:** the whole ACCEPTANCE table passes on every supported manager and browser.
 - **Scope:** run every Manual (live) row on Violentmonkey and Tampermonkey × Firefox and one Chromium-based browser, finish the README (install, update by re-pasting, "Clear kJ cache"), and set `@version 1.0.0` and tag `v1.0.0`.
@@ -303,11 +407,11 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 
 | Layer | How it is tested | Where | Why |
 |---|---|---|---|
-| `panel`, `correct`, `format` | Unit tests with `node:test` on saved product pages parsed by linkedom, plus small synthetic cases for edge rules | CI and locally | The brief requires saved real pages, never the live site. These pure rules are where wrong numbers would come from. |
-| `cache`, `loader` | Unit tests with fakes: a fake `fetch` with controllable promises that counts in-flight requests, a `Map`-backed storage adapter, a fake clock | CI and locally | Makes "≤4 in flight" and the "7 days" boundary exact and deterministic. |
-| `cards` (DOM structure) | Unit tests with linkedom on a trimmed saved copy of the BYOP grid | CI and locally | Idempotency and badge moves are easy to break; ADR 0005 chose linkedom for this. |
-| Userscript file shape | `scripts/lint-userscript.mjs` and `test/userscript.test.mjs` | CI and locally | Enforces header, origin and no-hard-coding rules. |
-| Layout, clicks, observer timing, real `fetch` in each manager sandbox, cache across visits | Manual (live) checks from ACCEPTANCE.md | Locally only, in a real browser | Needs real layout, real userscript managers and the live site, none of which CI has. Tests must not hit the live site. |
+| `panel`, `correct`, `format` | Unit tests with `node:test` on saved product pages parsed by linkedom, plus small synthetic cases for edge rules, plus a fixture-to-string pipeline test | CI and locally | The brief requires saved real pages, never the live site. These rules are where wrong numbers would come from. |
+| `cache`, `loader` | Unit tests with fakes: a hand-resolved fake `fetch` that counts in-flight requests, a `Map` storage adapter, a fake clock, a fake `sleep`, an injected origin and linkedom as `parseHtml` | CI and locally | Makes "≤4 in flight", dedupe, 429 timing and the 7-day boundary exact and deterministic. |
+| `cards` (DOM structure, idempotence) | Unit tests with linkedom on a trimmed saved copy of the BYOP grid. Its `MutationObserver` proves a second pass is silent. | CI and locally | Idempotency and badge moves are easy to break, and a noisy second pass would make the observer loop. ADR 0005 chose linkedom for this. |
+| Userscript file shape, export guard, lint | `scripts/lint-userscript.mjs`, `test/userscript.test.mjs` (Node and a `vm` context with `GM_info`), and `test/lint.test.mjs` (planted values) | CI and locally | Enforces header, origin and no-hard-coding rules, and proves the lint actually catches things. |
+| Layout, clicks, observer timing, real `fetch` in each manager sandbox, cache across visits | Manual (live) checks from ACCEPTANCE.md, using console snippets and `scripts/har-inflight.mjs` where a number is needed | Locally only, in a real browser | Needs real layout, real userscript managers and the live site, none of which CI has. Tests must not hit the live site. |
 
 Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture README records where and when each was captured. When IKU changes a layout, add a new fixture; don't edit the old one.
 
@@ -323,17 +427,22 @@ Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture RE
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| IKU adds a new **Nutrition Panel** layout | Medium | Medium | It shows `? kJ` instead of a wrong number (ADR 0001). Add a fixture, extend `panel`, bump `CACHE_VERSION`. |
+| IKU adds a **Nutrition Panel** layout no rule recognises | Medium | Medium | It shows `? kJ` (ADR 0001). Add a fixture, extend `panel`, bump `CACHE_VERSION`. |
+| A new layout partly matches a known one and gives a plausible but wrong number | Low–medium | High: a wrong figure that looks right | A layout matches only if it accounts for every kJ figure in the panel. Sanity bounds turn absurd values into `unreadable`. The kJ/100 g × size cross-check in `correct` flags any remaining mismatch in the tooltip. The "partial match" synthetic fixture guards this. |
 | IKU changes card markup (`byp-card` classes, `data-handle`) | Medium | High: no pills at all | All selectors live in one place in `cards`. The card fixture shows what changed. Re-capture the fixture and fix. |
-| IKU's figures change, so the exact numbers in G2–G4 stop matching | High over time | Low | Those rows say "while IKU's figures are unchanged". Fixtures freeze the reference values for CI. |
-| The sandbox `fetch` behaves differently in Tampermonkey or Violentmonkey on Firefox or Chromium (relative URLs, cookies, CORS) | Medium | High | Always use an absolute same-origin URL (`new URL(..., location.origin)`). Smoke-test all four combinations in M5, not only at M7. |
-| Shopify rate-limits the ~93 first-visit requests (429) | Low–medium | Medium | Max 4 in flight, one retry after `Retry-After`, and failures are never cached. |
-| Site scripts re-render cards or undo the badge move | Medium | Medium | `MutationObserver` plus idempotent `cards.process`. Covered by G9. |
+| IKU's figures change, so the exact numbers in G2 and G3 stop matching | High over time | Low | Those rows say "while IKU's figures are unchanged". Fixtures freeze the reference values for CI. |
+| IKU fixes the three known Panel Errors, so G4's live check no longer sees a "Corrected" line | Medium (the user plans to tell IKU) | Low | G4 is conditional on the panels being unchanged. The fixtures keep the erroneous panels, so C1–C4 stay covered in CI. If they are fixed, G4's live check becomes "shows the panel figures with no Corrected line". |
+| The sandbox `fetch` behaves differently in Tampermonkey or Violentmonkey on Firefox or Chromium (relative URLs, cookies, CORS) | Medium | High | Always use an absolute same-origin URL built from the injected origin. Smoke-test all four combinations in M5, not only at M8. |
+| Shopify rate-limits the ~93 first-visit requests (429) | Low–medium | Medium | Max 4 in flight, one capped retry after `Retry-After`, and failures are never cached. |
+| A bot challenge, password page or redirect returns 2xx with no panel and would be cached as `none` for 7 days | Low | Medium: pills disappear for a week | The product-identity check makes it a load failure, which is never cached (P5). |
+| The observer loops because a pass rewrites something | Low | High: page hangs | Compare before every write, ignore mutations inside `ikue-` elements, and CI asserts a second pass records 0 mutations (P6). |
+| Site scripts re-render cards or undo the badge move | Medium | Medium | `MutationObserver` plus idempotent `cards.process`. Covered by G9a and G9b. |
+| A long pill (`per serving · 12.5 servings`) reaches the heart on narrow cards | Medium | Medium: covers the wishlist button | The pill's `max-width` leaves room for the heart and wraps lines inside it. D5 checks at 768 and 1024 px. |
 | Moving `span.byp-card__diet` into `ikue-bottom` breaks site CSS or JS | Low | Medium | G8 checks interactions. Fallback: leave the Diet Label in place and position only the badge, with a measured overlap check. |
-| linkedom behaves differently from real browsers | Medium | Low | Node tests check only DOM structure. Layout and behaviour are checked live (M5–M7). |
+| linkedom behaves differently from real browsers | Medium | Low | Node tests check only DOM structure and mutation counts. Layout and behaviour are checked live (M5–M8). |
 | A **Panel Error** correction fires on a correct panel | Low | Medium | 10% tolerance, the Calories cross-check, and the tooltip always says when a correction was made. |
 | A stale cache hides a recipe change for up to 7 days | Medium | Low | Accepted by the brief. "Clear kJ cache" forces a refresh. |
-| **Licensing: fixtures.** Saved IKU pages are IKU's copyrighted content. | High that they're needed | Medium if the repo goes public | Trim fixtures to `<main>` (or less). The repo is private. Before making it public, cut fixtures down to the nutrition section or replace them with synthetic panels. |
+| **Licensing: fixtures.** Saved IKU pages are IKU's copyrighted content. | High that they're needed | Medium if the repo goes public | Trim fixtures to `<main>` plus the head elements used. The repo is private. Before making it public, cut fixtures down to the nutrition section or replace them with synthetic panels. |
 | **Licensing: dependencies.** linkedom is ISC. | — | Low | Compatible with MIT. Dev-only and never shipped (ADR 0005). Check its licence whenever the lockfile changes. |
 | The site's badge text is deliberately rewritten and might be "fixed back" | Low | Low | ADR 0003 says don't. G6 checks it. |
 
@@ -342,8 +451,10 @@ Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture RE
 | Item | Resolved by |
 |---|---|
 | Exact Node versions for the CI matrix (active and maintenance LTS as of the bootstrap date) | M0 |
+| Whether linkedom's `MutationObserver` is enough for the zero-mutation tests, or a write-counting helper is needed | M0 |
 | A layout-2 product and a layout-4 juice to use as fixtures (the brief gives the layouts but not the product names) | M1 fixture capture |
-| Whether a search-result row can be captured for the "left alone" test; if not, a synthetic row | M5 |
+| Which product-identity marker IKU's pages carry (`canonical` or `og:type`) | M1 fixture capture |
+| Whether a real search-result row can be captured for the "left alone" test; if not, a synthetic row | M5 |
 | An `@updateURL` if the repo goes public | A new ADR at that time (brief, Constraints) |
 | Sorting or filtering the menu by energy | Non-goal for v1; a new brief section and ADR if wanted |
 | Reporting the three Panel Errors to IKU | The user, outside this project (brief) |
