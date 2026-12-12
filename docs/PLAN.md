@@ -46,12 +46,12 @@ The whole script is one file with labelled sections. Each section is a small set
 | `format` | Build the pill lines and tooltip text. Does all rounding and number formatting. | corrected figures → `{line1, line2?, tooltip}`; also the loading and `? kJ` states | 0002 |
 | `cache` | Store one entry per product handle. Expire entries after 7 days, and ignore entries with another `CACHE_VERSION`. | storage adapter + clock | 0001 |
 | `loader` | Queue product-page requests: at most 4 in flight, only on a cache miss, one request per handle at a time. Check the response is the product's own page, retry once on 429, parse, and cache. | `createLoader({fetch, origin, parseHtml, cache, sleep, limit: 4})`; `load(handle)` → result | 0001, 0005 |
-| `cards` | Find `div.byp-card.product-card` cards, add or update the pill, and move and rename the **Site Badge**. Every write is skipped when the DOM already has that value, so processing a card a second time makes zero DOM mutations. | `Element` → DOM changes | 0002, 0003 |
+| `cards` | Find `div.byp-card.product-card` cards, add or update the pill, and move and rename the **Site Badge**. `onMutations(records)` is the observer handler, including the ignore rule. Every write is skipped when the DOM already has that value, so processing a card a second time makes zero DOM mutations. | `Element` → DOM changes | 0002, 0003 |
 | `main` | Wire it up: build the loader from browser globals, process existing cards, watch for new or re-rendered ones, register the menu command. | globals | — |
 
 **Export guard.** The file ends with `if (typeof GM_info !== 'undefined') main(); else if (typeof module === 'object' && module.exports) module.exports = {…};`. The script therefore starts only inside a userscript manager, even if a page happens to define `module`, and Node only ever gets the exports.
 
-**Data flow.** `main` finds the cards. `cards` reads each card's `a.byp-card__image-link[data-handle]` and shows `… kJ`, then calls `loader.load(handle)`.
+**Data flow.** `main` finds the cards. `cards` reads each card's `a.byp-card__image-link[data-handle]` and shows `… kJ` only if the card has no pill yet, then calls `loader.load(handle)`. A pill that already shows a result is left alone until the new result arrives, and the compare-before-write rule makes an unchanged result a no-op.
 - If the handle is cached, the loader returns the cached result.
 - If a request for the handle is already in flight, it returns that same promise. Two cards for one product, or the observer re-running, make one request.
 - Otherwise it queues `fetch(new URL('/products/' + handle, origin))`, calls `parseHtml(text)`, then runs `panel` and `correct`, and caches the result.
@@ -70,7 +70,7 @@ Anything else (a bot challenge, a password page, a redirect) is a load failure w
 
 **Storage.** There is one GM value per product, `kj:<handle>` → `{v, at, result}`. "Clear kJ cache" deletes every `kj:` key it finds with `GM_listValues`. Per-key storage keeps two open tabs from overwriting each other's results.
 
-**Keeping up with the page.** A `MutationObserver` on `document.body` runs `cards.process` on any card that is added or changed. Tabs, filters and sort can re-render cards or show hidden ones, and the site's own scripts may put badges back. Two things stop the observer looping:
+**Keeping up with the page.** `main` attaches a `MutationObserver` on `document.body` to `cards.onMutations(records)`, which runs `cards.process` on any card that is added or changed. The handler and its ignore rule live in `cards`, which is exported, so tests call `cards.onMutations` directly; `main` only creates and attaches the observer. Tabs, filters and sort can re-render cards or show hidden ones, and the site's own scripts may put badges back. Two things stop the observer looping:
 1. `cards.process` writes nothing when the card is already right (compare before every write, move only what isn't in place).
 2. Mutations inside the pill (`.ikue-pill`), and attribute changes on the `ikue-bottom` row itself, are ignored. Changes to the moved **Site Badge** and **Diet Label** are *not* ignored: if the site rewrites the badge in place, the next pass renames it again (P9). Rule 1 keeps that pass from looping.
 
@@ -234,6 +234,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - `require` in Node returns the section objects and calls no `GM_*`.
     - Running the file in `node:vm` with a stub `GM_info`, stub `GM_*` functions, a stub `document` and a defined `module` throws nothing and leaves `module.exports` untouched. From M5 on, the context also gets stubs for every other global `main` reads (`location`, `fetch`, `DOMParser`, `setTimeout`, `MutationObserver`), listed in one place in the test, and the test also asserts that the stub `GM_registerMenuCommand` was called, which proves `main` ran.
   - `.github/workflows/ci.yml`: on push and PR, a matrix of `ubuntu-latest`, `windows-latest`, `macos-latest` × Node active LTS and maintenance LTS. Each job runs `npm ci` then `bash scripts/check`.
+  - `.gitattributes` with `* text=auto eol=lf`, so Windows runners check out `scripts/check` and the script with LF line endings.
   - `LICENSE` (MIT), and a `README.md` with install steps (open or paste the local `.user.js`).
   - Confirm linkedom's `MutationObserver` reports `childList`, `attributes` and `characterData` changes. M6 and M7 rely on it; if it doesn't, M0 adds a small write-counting test helper instead and notes it in the README.
 - **Out of scope:** any parsing or DOM behaviour.
@@ -320,6 +321,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
   - Immunity Shot → `Corrected: panel says 300 mL per serving`
   - a synthetic decimal kJ → rounded after multiplying
   - a worked-out size → rounded to a whole g/mL
+  - a synthetic printed size of 62.5 → `62.5 g` (printed sizes are never rounded)
   - `… kJ`; `? kJ` with `Couldn't read the nutrition panel`; `? kJ` with a load-failure reason
   - no output matches `/cal/i`
   - with `Intl.NumberFormat` and `Number.prototype.toLocaleString` wrapped to throw unless called with the locale `en-AU`, every case above still passes. This proves the separator is pinned, on every OS, without depending on the runner's locale.
@@ -367,7 +369,8 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 - **Pass/fail:**
   - `node --test test/cards.test.mjs` passes:
     - processing inserts exactly one `.ikue-pill` into `.byp-card__badges`, with class `byp-badge`
-    - processing again leaves one
+    - processing again leaves one, and a second pass on a card that already shows a result never shows `… kJ`
+    - a Sago Cup card whose title says "(6 Pack)", given the Sago Cup fixture's result, shows no line 2 and no "Whole pack" line
     - a card with no Site Badge (and no `.byp-card__badges`) gets one pill top-left, in a created container
     - `kind 'none'` leaves no pill
     - loading, then ok, updates the same element
@@ -375,17 +378,17 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - the pill contains no `button` or `input`
   - Manual (live), smoke test of the sandbox `fetch`: pills appear on `/collections/build-your-own-pack` in Violentmonkey and Tampermonkey on both Firefox and Chromium (all four).
   - Manual (live): rows A1, A5, D1, E3, F4, G1–G4, G11 and G12 in ACCEPTANCE.md pass in one browser.
-- **Closes:** A1, A2, A3 (DOM part), A5, B5 (no controls in the pill), D1, E3 (menu), F4 (live part), G1, G2, G3, G4, G11, G12.
+- **Closes:** A1, A2, A3 (DOM part), A5, B4 (title part), B5 (no controls in the pill), D1, E3 (menu), F4 (live part), G1, G2, G3, G4, G11, G12.
 
 ### M6: Keeping up with the page
 
 - **Goal:** pills survive tabs, filters and sort, and appear on the home page and `/collections/all`.
-- **Scope:** the `MutationObserver` in `main`, the "ignore our own mutations" rule, and the compare-before-write rule for the pill.
+- **Scope:** `cards.onMutations` with its "ignore our own mutations" rule, attaching it with a `MutationObserver` in `main`, and the compare-before-write and "`… kJ` only on a new pill" rules.
 - **Out of scope:** badges (M7).
 - **Pass/fail:**
   - `node --test test/cards.test.mjs` passes the new cases:
     - with a linkedom `MutationObserver` attached, a second `process(card)` records 0 mutation records
-    - removing a card and inserting a fresh copy, then running the observer callback, gives the new card one pill
+    - removing a card and inserting a fresh copy, then calling `cards.onMutations` with the matching records, gives the new card one pill
   - Manual (live): G9a and G10 pass.
 - **Closes:** G9a, G10, P6 (pill part).
 
@@ -402,7 +405,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
     - after `moveBadge`, the pill is still in `.byp-card__badges` with its text unchanged, and is not in `.ikue-bottom`
     - with a linkedom `MutationObserver` attached, a second full `process(card)` (pill and badges) records 0 mutation records
     - a "Best Seller" badge re-inserted by the site is moved and renamed again
-    - the site resetting the moved badge's text to "Best Seller" in place → after the observer callback it reads "Top" again
+    - the site resetting the moved badge's text to "Best Seller" in place → after `cards.onMutations` with that record it reads "Top" again
   - Manual (live): rows D2–D5, G6, G7, G8 and G9b pass.
 - **Closes:** D2, D3, D4, D5, G6, G7, G8, G9b, P6 (badge part), P7, P9.
 
