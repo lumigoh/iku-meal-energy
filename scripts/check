@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# scripts/check: the one command that says whether the repo is healthy.
+# Run by: you, the Claude Code Stop hook, and CI. Keep it fast (< ~60 s).
+# Steps per docs/PLAN.md §5 M0. Bootstrap scaffold: each step is skipped until
+# its file exists. M0 removes the skip guards so a missing file fails.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() { printf '\n== %s\n' "$*"; }
+skip() { printf '   skipped: %s (added in M0)\n' "$*"; }
+
+step "node"
+node --version
+
+step "syntax: node --check iku-meal-energy.user.js"
+if [ -f iku-meal-energy.user.js ]; then node --check iku-meal-energy.user.js; else skip "no iku-meal-energy.user.js"; fi
+
+step "lint: scripts/lint-userscript.mjs"
+if [ -f scripts/lint-userscript.mjs ]; then node scripts/lint-userscript.mjs; else skip "no scripts/lint-userscript.mjs"; fi
+
+step "tests: node --test"
+if [ -d test ]; then node --test; else skip "no test/"; fi
+
+printf '\nAll checks passed.\n'

@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: check (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Target OSes from docs/PLAN.md §7. M0 pins exact Node versions (PLAN §9).
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [lts/*, lts/-1]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: npm ci
+        if: hashFiles('package-lock.json') != ''
+        run: npm ci
+      - name: scripts/check
+        shell: bash
+        run: bash scripts/check
