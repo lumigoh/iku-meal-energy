@@ -30,6 +30,7 @@ No reference code: built from scratch.
 - Line 1: **Serving Energy** and **Serving Size**, e.g. `2,410 kJ · 400 g`. Unit as the panel prints it (g or mL); a size with no unit is grams. kJ rounded to whole numbers with a thousands separator.
 - Line 2, only when **Servings per Pack** > 1: `per serving · 2 servings`. Fractional counts print as given (`12.5 servings`).
 - Tooltip: per-serving figures, plus **Pack Energy** and pack weight for the whole **Pack**, e.g. "Per serving: 2,080 kJ · 250 g / Whole pack: 2 servings = 4,160 kJ · 500 g".
+- Rounding: printed sizes show as printed; a worked-out **Serving Size** is rounded to a whole g/mL; **Pack Energy** and pack weight are multiplied from unrounded figures, then rounded to whole numbers.
 - **Pack Energy** = **Serving Energy** × **Servings per Pack**, as printed. Never multiplied by counts in the title ("(6 Pack)", "Multi Pack", "Three Pack").
 - No Calories, no toggle between per-serving and whole-pack.
 
@@ -38,6 +39,7 @@ No reference code: built from scratch.
   - Calories agree with the calculated kJ: the printed kJ is wrong, so use the calculated kJ.
   - Calories agree with the printed kJ: the serving size is wrong, so keep the kJ and use serving size = printed kJ ÷ kJ/100 g × 100.
   - No Calories: keep the printed kJ and work out the serving size the same way.
+  - Calories "agree" when per-serving Cal × 4.184 is within 10% of the kJ figure. Agreeing with both figures or neither counts as no Calories.
 - The tooltip adds one line, e.g. "Corrected: panel says 2,852 kJ per serving". The pill shows no marker.
 
 ### Layout (ADR 0003)

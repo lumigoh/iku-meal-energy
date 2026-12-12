@@ -1,6 +1,6 @@
 # IKU Meal Energy
 
-Adds each product's whole-pack energy to the product cards on the IKU website, so meals can be compared without opening every product page.
+Adds each product's per-serving energy and serving size to the product cards on the IKU website, so meals can be compared without opening every product page.
 
 ## Language
 
