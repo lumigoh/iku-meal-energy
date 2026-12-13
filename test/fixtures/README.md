@@ -53,3 +53,11 @@ Each is a copy of a real fixture above with one edit. Each one must read as `unr
 | `synthetic-out-of-bounds.html` | Fettuccine | Per-serving energy cell `2410` → `99,999`. |
 | `synthetic-renamed-heading.html` | Fettuccine | Heading "Nutrition information: …" → "Nutrition facts: …". |
 | `synthetic-no-size.html` | Chunky Pumpkin & Tempeh Pie | Header cell "Per Serving 290g" → "Per Serving". |
+
+## HAR (`har/`)
+
+Hand-made, not exported from a browser: it has no cookies and only `example.test` and `other.test` hosts. Real HAR exports stay out of the repo (`.gitignore`).
+
+| File | Used by | Contents |
+|---|---|---|
+| `inflight.har` | `test/har-inflight.test.mjs` (M4) | Host `example.test`. Five counted `/products/<handle>` fetches, with at most 3 in flight; `d` starts exactly when `a` ends. Seven uncounted requests overlapping `a`–`c`: `/cdn/shop/products/x.jpg`, `/products/x.js`, `/products/x/reviews`, `other.test/products/x`, `/products/y` with `Sec-Purpose: prefetch`, `/products/z` with `Purpose: prefetch`, and a `document` load of `/products/w`. The tool prints `requests=5 max_inflight=3`. |
