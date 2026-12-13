@@ -21,6 +21,13 @@
 // fetch, DOMParser, setTimeout, GM_*). Every other section gets what it needs
 // as arguments, so Node can test it with fakes and linkedom.
 
+// Sanity bounds (PLAN §2), checked on the panel as read and again after a correction.
+function inBounds(r) {
+  const ok = (v, lo, hi, openLo = false) => Number.isFinite(v) && (openLo ? v > lo : v >= lo) && v <= hi;
+  return ok(r.servingKj, 0, 10000) && ok(r.per100Kj, 0, 4000) && ok(r.servingSize, 0, 2000, true) &&
+    ok(r.servings, 0, 100, true) && (r.servingCal === undefined || Number.isFinite(r.servingCal));
+}
+
 // ---------------------------------------------------------------------------
 // panel: find and parse the Nutrition Panel on a product page (M1, ADR 0001)
 // ---------------------------------------------------------------------------
@@ -83,12 +90,6 @@ const panel = (() => {
     return result;
   }
 
-  function inBounds(r) {
-    const ok = (v, lo, hi, openLo = false) => Number.isFinite(v) && (openLo ? v > lo : v >= lo) && v <= hi;
-    return ok(r.servingKj, 0, 10000) && ok(r.per100Kj, 0, 4000) && ok(r.servingSize, 0, 2000, true) &&
-      ok(r.servings, 0, 100, true) && (r.servingCal === undefined || Number.isFinite(r.servingCal));
-  }
-
   function read(doc) {
     const root = doc.querySelector('main') || doc.body;
     if (!root) return { kind: 'none' };
@@ -117,7 +118,35 @@ const panel = (() => {
 // ---------------------------------------------------------------------------
 // correct: detect and correct Panel Errors (M2, ADR 0004)
 // ---------------------------------------------------------------------------
-const correct = {};
+// apply(result) takes panel.read's result. 'none' and 'unreadable' pass through.
+// An 'ok' panel without a Panel Error comes back as the same object. With one, a new
+// object comes back with servingKj or servingSize replaced and
+// correction: {field: 'kJ' | 'size', printed} (the figure the panel printed).
+// Figures stay unrounded: format does all rounding (PLAN §2). A worked-out size has no
+// sizePrinted. A correction that breaks the sanity bounds makes the panel 'unreadable'.
+const correct = (() => {
+  const KJ_PER_CAL = 4.184;
+  const TOLERANCE = 0.10;
+
+  const calcKjOf = (p) => p.per100Kj * p.servingSize / 100;
+  const isPanelError = (p) => Math.abs(p.servingKj - calcKjOf(p)) > TOLERANCE * calcKjOf(p);
+  const caloriesAgree = (servingCal, kj) => Math.abs(servingCal * KJ_PER_CAL - kj) <= TOLERANCE * kj;
+
+  function apply(result) {
+    if (result.kind !== 'ok' || result.per100Kj === 0 || result.servingSize === 0) return result;
+    if (!isPanelError(result)) return result;
+
+    const calcKj = calcKjOf(result);
+    const { sizePrinted, ...rest } = result;
+    const hasCal = result.servingCal !== undefined;
+    const corrected = hasCal && caloriesAgree(result.servingCal, calcKj) && !caloriesAgree(result.servingCal, result.servingKj)
+      ? { ...result, servingKj: calcKj, correction: { field: 'kJ', printed: result.servingKj } }
+      : { ...rest, servingSize: result.servingKj * 100 / result.per100Kj, correction: { field: 'size', printed: result.servingSize } };
+    return inBounds(corrected) ? corrected : { kind: 'unreadable' };
+  }
+
+  return { apply };
+})();
 
 // ---------------------------------------------------------------------------
 // format: Energy Pill lines and tooltip text (M3, ADR 0002)
