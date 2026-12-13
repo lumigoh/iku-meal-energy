@@ -362,12 +362,136 @@ const loader = (() => {
 // ---------------------------------------------------------------------------
 // cards: find Cards, add the Energy Pill, move Site Badges (M5-M7, ADR 0003)
 // ---------------------------------------------------------------------------
-const cards = {};
+// create({load}) → {process(card), ensureStyle(doc)}. A Card is div.byp-card.product-card;
+// search-result rows (div.product-card--list) are not Cards. The pill is
+// span.byp-badge.ikue-pill, first in the card's .byp-card__badges (created as
+// div.byp-card__badges.ikue-badges when the card has none), with one span.ikue-pill__line
+// per line and the tooltip in its title. process shows "… kJ" only while a card has no
+// pill yet, then the loaded result. Every write compares first, so processing a card that
+// is already right makes no DOM mutations (P6). Elements come from card.ownerDocument.
+const cards = (() => {
+  const CARD = 'div.byp-card.product-card';
+  const PILL_CLASS = 'byp-badge ikue-pill';
+  const LINE_CLASS = 'ikue-pill__line';
+  const STYLE_ID = 'ikue-style';
+  // Only what the site's .byp-badge doesn't do: stack the two lines, let a long line wrap
+  // inside the pill instead of running under the heart, and give it a background. The
+  // site's badge colour comes from modifier classes (byp-badge--new, --best); a bare
+  // .byp-badge is transparent and unreadable over the photo. White, like the Diet Label.
+  // The site sets pointer-events: none on .byp-card__badges, which would stop the mouse
+  // reaching the pill and so hide its title tooltip: the pill turns them back on.
+  // Font, text colour, border, radius and padding stay the site's own (D1).
+  const CSS = [
+    '.byp-card__badges > .ikue-pill { white-space: normal; min-width: 0; background: #fff; pointer-events: auto; cursor: default; }',
+    '.ikue-pill > .ikue-pill__line { display: block; }',
+  ].join('\n');
+
+  const handleOf = (card) => {
+    const link = card.querySelector('a.byp-card__image-link[data-handle]');
+    return link ? link.getAttribute('data-handle') : null;
+  };
+
+  function container(card) {
+    const existing = card.querySelector('.byp-card__badges');
+    if (existing) return existing;
+    const media = card.querySelector('.byp-card__media');
+    if (!media) return null;
+    const created = card.ownerDocument.createElement('div');
+    created.className = 'byp-card__badges ikue-badges';
+    media.insertBefore(created, media.firstChild);
+    return created;
+  }
+
+  function sameLines(pill, lines) {
+    const children = pill.children;
+    if (children.length !== lines.length || pill.childNodes.length !== lines.length) return false;
+    return lines.every((text, i) => children[i].className === LINE_CLASS && children[i].textContent === text);
+  }
+
+  function render(card, view) {
+    const existing = card.querySelector('.ikue-pill');
+    if (!view) {
+      if (!existing) return;
+      const box = existing.parentNode;
+      existing.remove();
+      if (box && box.classList.contains('ikue-badges') && !box.firstChild) box.remove();
+      return;
+    }
+    const box = container(card);
+    if (!box) return;
+    let pill = existing;
+    if (!pill) {
+      pill = card.ownerDocument.createElement('span');
+      pill.className = PILL_CLASS;
+    } else if (pill.className !== PILL_CLASS) {
+      pill.className = PILL_CLASS;
+    }
+    if (pill.parentNode !== box || box.firstChild !== pill) box.insertBefore(pill, box.firstChild);
+
+    const lines = view.line2 === undefined ? [view.line1] : [view.line1, view.line2];
+    if (!sameLines(pill, lines)) {
+      while (pill.firstChild) pill.removeChild(pill.firstChild);
+      for (const text of lines) {
+        const line = card.ownerDocument.createElement('span');
+        line.className = LINE_CLASS;
+        line.textContent = text;
+        pill.appendChild(line);
+      }
+    }
+    if (view.tooltip) {
+      if (pill.getAttribute('title') !== view.tooltip) pill.setAttribute('title', view.tooltip);
+    } else if (pill.hasAttribute('title')) {
+      pill.removeAttribute('title');
+    }
+  }
+
+  function create({ load }) {
+    function process(card) {
+      const handle = handleOf(card);
+      if (!handle) return Promise.resolve();
+      if (!card.querySelector('.ikue-pill')) render(card, format.pill({ kind: 'loading' }));
+      return Promise.resolve(load(handle)).then((state) => render(card, format.pill(state)));
+    }
+
+    function ensureStyle(doc) {
+      if (doc.getElementById(STYLE_ID)) return;
+      const style = doc.createElement('style');
+      style.id = STYLE_ID;
+      style.textContent = CSS;
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+
+    return { process, ensureStyle };
+  }
+
+  return { CARD, create };
+})();
 
 // ---------------------------------------------------------------------------
 // main: wire the sections to browser globals (M5)
 // ---------------------------------------------------------------------------
-function main() {}
+function main() {
+  const storage = {
+    get: (key) => GM_getValue(key),
+    set: (key, value) => GM_setValue(key, value),
+    delete: (key) => GM_deleteValue(key),
+    keys: () => GM_listValues(),
+  };
+  const store = cache.create({ storage, now: () => Date.now() });
+  const { load } = loader.createLoader({
+    // Called as a plain function: an unbound window.fetch throws "Illegal invocation".
+    fetch: (url) => fetch(url),
+    origin: location.origin,
+    parseHtml: (html) => new DOMParser().parseFromString(html, 'text/html'),
+    cache: store,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
+  GM_registerMenuCommand('Clear kJ cache', () => store.clearCache());
+
+  const view = cards.create({ load });
+  view.ensureStyle(document);
+  for (const card of document.querySelectorAll(cards.CARD)) view.process(card);
+}
 
 // ---------------------------------------------------------------------------
 // Export guard (PLAN §2): start only inside a userscript manager; Node gets
