@@ -251,6 +251,74 @@ test('the site rewriting the moved badge to "Best Seller" in place → after onM
   assert.ok(badge.parentNode === rowOf(card));
 });
 
+test('the site editing the moved badge\'s text node to "Best Seller" → after onMutations it reads "Top" (P9)', async () => {
+  const p = page();
+  const card = p.card(BEST_SELLER);
+  const v = view();
+  await v.process(card);
+  const badge = rowOf(card).querySelector('.byp-badge');
+  const text = badge.firstChild;
+  text.data = 'Best Seller';
+  // A characterData record, as a browser reports it (OBSERVE has characterData; linkedom reports none).
+  await v.onMutations([record({ type: 'characterData', target: text })]);
+  assert.equal(badge.textContent, 'Top');
+  assert.ok(badge.firstChild === text, 'the same text node, rewritten');
+  assert.ok(cards.OBSERVE.characterData, 'main observes text edits');
+});
+
+test('renaming keeps anything else inside the badge, such as an icon', () => {
+  const p = page();
+  const card = p.card(BEST_SELLER);
+  const badge = card.querySelector('.byp-badge');
+  const icon = p.document.createElement('svg');
+  badge.insertBefore(icon, badge.firstChild);
+  badge.lastChild.data = ' Best Seller ';
+  cards.moveBadge(card);
+  assert.ok(badge.firstChild === icon, 'the icon is still there');
+  assert.equal(badge.textContent, ' Top ');
+  assert.equal(badge.childNodes.length, 2);
+});
+
+test('a card that loses its Site Badge gets its Diet Label back where the site put it, and no row', async () => {
+  const p = page();
+  const card = p.card(BEST_SELLER);
+  const media = card.querySelector('.byp-card__media');
+  const diet = card.querySelector('.byp-card__diet');
+  const before = media.outerHTML;
+  const badge = card.querySelector('.byp-badge');
+  const box = badge.parentNode;
+  const v = view();
+  await v.process(card);
+  rowOf(card).querySelector('.byp-badge').remove();
+  await v.process(card);
+  assert.equal(rowOf(card), null);
+  assert.ok(diet.parentNode === media && media.lastElementChild === diet, 'last in .byp-card__media, as before');
+  assert.equal(await mutationsDuring(p, () => v.process(card)), 0);
+  // Apart from the pill, the badge (gone) and the Diet Label, the card is as the site made it.
+  card.querySelector('.ikue-pill').remove();
+  box.appendChild(badge);
+  badge.textContent = 'Best Seller';
+  assert.equal(media.outerHTML, before);
+});
+
+test('a row the site has added to keeps the site\'s element when the badge and Diet Label go', async () => {
+  const p = page();
+  const card = p.card(BEST_SELLER);
+  const v = view();
+  await v.process(card);
+  const row = rowOf(card);
+  const extra = p.document.createElement('span');
+  extra.className = 'site-extra';
+  row.appendChild(extra);
+  row.querySelector('.byp-badge').remove();
+  await v.process(card);
+  assert.ok(rowOf(card) === row, 'the row stays while it holds the site\'s element');
+  assert.deepEqual(kids(row), ['site-extra']);
+  assert.ok(card.querySelector('.byp-card__diet').parentNode === card.querySelector('.byp-card__media'));
+  assert.ok(card.querySelector('.byp-card__diet').nextElementSibling === row, 'back just before the row, where it was');
+  assert.equal(await mutationsDuring(p, () => v.process(card)), 0);
+});
+
 test('a row left empty by the site is removed; a row that lost its Diet Label becomes solo', async () => {
   const p = page();
   const card = p.card(BEST_SELLER);

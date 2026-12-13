@@ -376,13 +376,15 @@ const loader = (() => {
 // moveBadge(card) (ADR 0003), also run by process: every Site Badge (.byp-badge that is not
 // the pill) goes into div.ikue-bottom, the last child of .byp-card__media, after the Diet
 // Label (span.byp-card__diet), and "Best Seller"/"Air Fryer" become "Top"/"Air-fry". With no
-// Diet Label the row also has ikue-bottom--solo. A card with no Site Badge is left as it is.
+// Diet Label the row also has ikue-bottom--solo. A card with no Site Badge gets no row: if it
+// had one, its Diet Label goes back where it was, and the row goes once it is empty.
 const cards = (() => {
   const CARD = 'div.byp-card.product-card';
   // Tabs, filters and sort hide or move the same Card elements (checked live, M6), so the
-  // observer only has to catch Cards that are added or rebuilt: childList is enough. Not
-  // attributes: the site's wishlist widget rewrites hundreds of them on every click.
-  const OBSERVE = { childList: true, subtree: true };
+  // observer only has to catch Cards that are added or rebuilt (childList), and text edited in
+  // place (characterData: a moved Site Badge set back to "Best Seller" through its text node,
+  // P9). Not attributes: the site's wishlist widget rewrites hundreds of them on every click.
+  const OBSERVE = { childList: true, characterData: true, subtree: true };
   const OURS = '.ikue-pill, .ikue-badges, .ikue-bottom';
   const PILL_CLASS = 'byp-badge ikue-pill';
   const LINE_CLASS = 'ikue-pill__line';
@@ -476,6 +478,24 @@ const cards = (() => {
     }
   }
 
+  // Renames the text node that holds a site name, so anything else in the badge (an icon,
+  // an inner element) stays.
+  function rename(badge) {
+    for (const node of badge.childNodes) {
+      if (node.nodeType !== 3) continue;
+      const text = node.data.trim();
+      const name = RENAME[text];
+      if (name) node.data = node.data.replace(text, name);
+    }
+  }
+
+  // No Site Badge left: the Diet Label goes back to the site's place (just before the row,
+  // where it was), and the row goes once it is empty. Anything the site put in it stays.
+  function unmove(media, row, diets) {
+    for (const diet of diets) if (diet.parentNode === row) media.insertBefore(diet, row);
+    if (!row.firstChild) row.remove();
+  }
+
   // Moves only what isn't in place yet and renames only a site name, so a card that is
   // already right gets no DOM writes (P6). Elements the site adds to our row stay put.
   function moveBadge(card) {
@@ -483,13 +503,12 @@ const cards = (() => {
     if (!media) return;
     const badges = [...media.querySelectorAll('.byp-badge:not(.ikue-pill)')];
     let row = [...media.children].find((el) => el.classList.contains(BOTTOM_CLASS)) || null;
-    if (badges.length === 0 && !row) return;
     const diets = [...media.querySelectorAll('.byp-card__diet')];
-    const want = [...diets, ...badges];
-    if (want.length === 0) {
-      row.remove();
+    if (badges.length === 0) {
+      if (row) unmove(media, row, diets);
       return;
     }
+    const want = [...diets, ...badges];
     if (!row) {
       row = card.ownerDocument.createElement('div');
       row.className = diets.length ? BOTTOM_CLASS : SOLO_CLASS;
@@ -503,10 +522,7 @@ const cards = (() => {
         for (const el of want) row.appendChild(el);
       }
     }
-    for (const badge of badges) {
-      const name = RENAME[badge.textContent.trim()];
-      if (name) badge.textContent = name;
-    }
+    for (const badge of badges) rename(badge);
   }
 
   function create({ load }) {

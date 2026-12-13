@@ -289,8 +289,8 @@ async function recordsDuring({ document, MutationObserver }, op) {
 
 const record = (fields) => ({ type: 'childList', addedNodes: [], removedNodes: [], attributeName: null, ...fields });
 
-test('OBSERVE watches added and removed nodes in the whole subtree, not attributes', () => {
-  assert.deepEqual(cards.OBSERVE, { childList: true, subtree: true });
+test('OBSERVE watches added and removed nodes and text edits in the whole subtree, not attributes', () => {
+  assert.deepEqual(cards.OBSERVE, { childList: true, characterData: true, subtree: true });
 });
 
 test('processing every Card a second time makes no DOM mutations (P6)', async () => {
