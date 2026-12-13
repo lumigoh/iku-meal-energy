@@ -371,28 +371,50 @@ const loader = (() => {
 // is already right makes no DOM mutations (P6). Elements come from card.ownerDocument.
 // onMutations processes each Card a batch of MutationRecords added or changed, once, and
 // ignores our own writes (PLAN §2): records inside the pill, attribute records on
-// .ikue-bottom, and records that only add our pill or container. OBSERVE is what main
+// .ikue-bottom, and records that only add our pill or containers. OBSERVE is what main
 // passes to observe(document.body, …).
+// moveBadge(card) (ADR 0003), also run by process: every Site Badge (.byp-badge that is not
+// the pill) goes into div.ikue-bottom, the last child of .byp-card__media, after the Diet
+// Label (span.byp-card__diet), and "Best Seller"/"Air Fryer" become "Top"/"Air-fry". With no
+// Diet Label the row also has ikue-bottom--solo. A card with no Site Badge is left as it is.
 const cards = (() => {
   const CARD = 'div.byp-card.product-card';
   // Tabs, filters and sort hide or move the same Card elements (checked live, M6), so the
   // observer only has to catch Cards that are added or rebuilt: childList is enough. Not
   // attributes: the site's wishlist widget rewrites hundreds of them on every click.
   const OBSERVE = { childList: true, subtree: true };
-  const OURS = '.ikue-pill, .ikue-badges';
+  const OURS = '.ikue-pill, .ikue-badges, .ikue-bottom';
   const PILL_CLASS = 'byp-badge ikue-pill';
   const LINE_CLASS = 'ikue-pill__line';
   const STYLE_ID = 'ikue-style';
+  const BOTTOM_CLASS = 'ikue-bottom';
+  const SOLO_CLASS = 'ikue-bottom ikue-bottom--solo';
+  // Deliberately shorter than the site's names, so a badge and "Protein Rich" fit side by
+  // side on a narrow card (ADR 0003). Don't "fix" them back.
+  const RENAME = { 'Best Seller': 'Top', 'Air Fryer': 'Air-fry' };
   // Only what the site's .byp-badge doesn't do: stack the two lines, let a long line wrap
   // inside the pill instead of running under the heart, and give it a background. The
   // site's badge colour comes from modifier classes (byp-badge--new, --best); a bare
   // .byp-badge is transparent and unreadable over the photo. White, like the Diet Label.
   // The site sets pointer-events: none on .byp-card__badges, which would stop the mouse
   // reaching the pill and so hide its title tooltip: the pill turns them back on.
-  // Font, text colour, border, radius and padding stay the site's own (D1).
+  // Font, text colour, border, radius and padding stay the site's own (D1). The site's
+  // .byp-card__badges already stops 50 px short of the right edge, clear of the heart; the
+  // pill's max-width keeps it inside that box (D5).
+  // The bottom row takes the Diet Label's place (the site's left 11px, bottom 16px; 8px and
+  // 12px below 768 px). wrap-reverse with the Diet Label first: side by side when both fit,
+  // otherwise the badge wraps onto a line above it, at the left (D3). In wrap-reverse,
+  // flex-end is the top of a line, so the two labels share a top (G7). The gap is 4px, not the
+  // site's 8px: "Protein Rich" + "Air-fry" (118 + 66 px) then fit side by side on a 211 px card;
+  // at 8px they stacked on the 214 px cards of a 768 px window. The row passes clicks through
+  // to the image link, as the site's badge container does.
   const CSS = [
-    '.byp-card__badges > .ikue-pill { white-space: normal; min-width: 0; background: #fff; pointer-events: auto; cursor: default; }',
+    '.byp-card__badges > .ikue-pill { white-space: normal; min-width: 0; max-width: 100%; background: #fff; pointer-events: auto; cursor: default; }',
     '.ikue-pill > .ikue-pill__line { display: block; }',
+    '.byp-card__media > .ikue-bottom { position: absolute; left: 11px; right: 11px; bottom: 16px; z-index: 2; display: flex; flex-wrap: wrap-reverse; justify-content: space-between; align-items: flex-end; gap: 4px; pointer-events: none; }',
+    '.byp-card__media > .ikue-bottom--solo { justify-content: flex-end; }',
+    '.ikue-bottom > .byp-card__diet { position: static; max-width: 100%; }',
+    '@media (max-width: 767px) { .byp-card__media > .ikue-bottom { left: 8px; right: 8px; bottom: 12px; } }',
   ].join('\n');
 
   const handleOf = (card) => {
@@ -454,6 +476,39 @@ const cards = (() => {
     }
   }
 
+  // Moves only what isn't in place yet and renames only a site name, so a card that is
+  // already right gets no DOM writes (P6). Elements the site adds to our row stay put.
+  function moveBadge(card) {
+    const media = card.querySelector('.byp-card__media');
+    if (!media) return;
+    const badges = [...media.querySelectorAll('.byp-badge:not(.ikue-pill)')];
+    let row = [...media.children].find((el) => el.classList.contains(BOTTOM_CLASS)) || null;
+    if (badges.length === 0 && !row) return;
+    const diets = [...media.querySelectorAll('.byp-card__diet')];
+    const want = [...diets, ...badges];
+    if (want.length === 0) {
+      row.remove();
+      return;
+    }
+    if (!row) {
+      row = card.ownerDocument.createElement('div');
+      row.className = diets.length ? BOTTOM_CLASS : SOLO_CLASS;
+      for (const el of want) row.appendChild(el);
+      media.appendChild(row);
+    } else {
+      const className = diets.length ? BOTTOM_CLASS : SOLO_CLASS;
+      if (row.className !== className) row.className = className;
+      const inRow = [...row.children].filter((el) => want.includes(el));
+      if (inRow.length !== want.length || want.some((el, i) => inRow[i] !== el)) {
+        for (const el of want) row.appendChild(el);
+      }
+    }
+    for (const badge of badges) {
+      const name = RENAME[badge.textContent.trim()];
+      if (name) badge.textContent = name;
+    }
+  }
+
   function create({ load }) {
     // The handle each card last showed a result for. A card whose result is 'none' has no
     // pill, and must not get "… kJ" again on the next pass: inserting and removing it would
@@ -461,6 +516,7 @@ const cards = (() => {
     const shown = new WeakMap();
 
     function process(card) {
+      moveBadge(card);
       const handle = handleOf(card);
       if (!handle) return Promise.resolve();
       if (!card.querySelector('.ikue-pill') && shown.get(card) !== handle) {
@@ -515,7 +571,7 @@ const cards = (() => {
     return { process, ensureStyle, onMutations };
   }
 
-  return { CARD, OBSERVE, create };
+  return { CARD, OBSERVE, create, moveBadge };
 })();
 
 // ---------------------------------------------------------------------------
