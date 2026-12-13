@@ -2,13 +2,13 @@
 
 A userscript that adds each product's per-serving energy (kJ) and serving size to the product cards on [eatiku.com.au](https://eatiku.com.au), so meals can be compared without opening every product page.
 
-Version 1.0.0. On every eatiku.com.au page:
+On every eatiku.com.au page:
 
 - Each product card gets an **Energy Pill** at the top left of its image, such as `2,410 kJ · 400 g`. A pack with more than one serving adds a second line, such as `per serving · 2 servings`, and its tooltip gives the whole pack's energy. Where IKU's panel has a figure that doesn't add up, the pill shows the corrected one and the tooltip says what the panel printed.
-- `… kJ` means the product page is still loading. `? kJ` means it couldn't be loaded or read; the tooltip says why. Products with no nutrition panel (merch, gift cards, curated sets) get no pill.
-- The site's own badge moves to the bottom right of the image, opposite the diet label, as "Top" (was "Best Seller"), "Air-fry" (was "Air Fryer") or "New".
+- `… kJ` means the product page is still loading. `? kJ` means it couldn't be loaded or read; the tooltip says why. Products with no Nutrition Panel (merch, gift cards, curated sets) get no pill.
+- The **Site Badge** moves to the bottom of the image, to the right of the **Diet Label** (or just above it on narrow cards), as "Top" (was "Best Seller"), "Air-fry" (was "Air Fryer") or "New".
 
-The figures come from each product's own page on eatiku.com.au, at most 4 pages at a time. Each result is cached for 7 days in the userscript manager's storage. Nothing is sent anywhere else.
+The figures come from each product's own page on eatiku.com.au, at most 4 pages at a time in each tab. Each result is cached for 7 days in the userscript manager's storage. Nothing is sent anywhere else.
 
 ## Install
 
@@ -29,7 +29,7 @@ Replace the script with the new file:
 - **Re-paste it:** open the installed script in the manager's editor, select everything, paste the whole new file over it, and save.
 - **Or open the new file** as in Install; the manager offers to reinstall or update it over the old one.
 
-Then reload eatiku.com.au. Check that the version in the manager's dashboard matches the `@version` in the new file. Cached results carry over. A release that changes how panels are read ignores the older cached results by itself.
+Then reload eatiku.com.au. Check that the version in the manager's dashboard matches the `@version` in the new file. Cached results carry over. A release that changes how panels are read or corrected also bumps the cache version, so older cached results are ignored.
 
 ## Clear kJ cache
 
@@ -38,7 +38,7 @@ Each product's result is kept for 7 days, so a change IKU makes to a nutrition p
 - **Violentmonkey:** click the Violentmonkey toolbar icon, then **Clear kJ cache** under IKU Meal Energy.
 - **Tampermonkey:** click the Tampermonkey toolbar icon, then **Clear kJ cache** under IKU Meal Energy.
 
-Then reload. There is no confirmation: the command deletes every cached result and nothing else, and the next page load fetches the product pages again. Product pages that failed to load are never cached, so a reload is enough to retry those.
+Then reload. There is no confirmation: the command deletes every cached result and nothing else, and the next page load fetches the product pages again. Product pages that failed to load are never cached, so a reload is enough to retry those. A `? kJ` that says "Couldn't read the nutrition panel" is cached like any other result: clear the cache to retry it.
 
 ## Develop
 
