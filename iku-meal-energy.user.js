@@ -24,7 +24,95 @@
 // ---------------------------------------------------------------------------
 // panel: find and parse the Nutrition Panel on a product page (M1, ADR 0001)
 // ---------------------------------------------------------------------------
-const panel = {};
+// read(doc) → {kind: 'none'} | {kind: 'unreadable'} |
+//   {kind: 'ok', layout, servingKj, per100Kj, servingSize, unit, sizePrinted, servings, servingCal?}
+// The panel is everything after the "Nutrition information" heading. Its text is the
+// textContent with a space between table cells and other blocks (some IKU tables put a
+// number and its "kJ" in separate cells), and without <script>/<style>.
+// A layout is accepted only if it accounts for every kJ figure in the panel (exactly the
+// per-serving and per-100 figures) and the figures are inside the sanity bounds (PLAN §2).
+const panel = (() => {
+  const HEADING = /^\s*nutrition information\b/i;
+  const KJ = /\d\s*kJ\b/gi;
+  const BLOCK = /^(?:ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BR|CAPTION|DD|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|H[1-6]|HEADER|HR|LI|OL|P|SECTION|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/;
+  const SKIP = /^(?:SCRIPT|STYLE|TEMPLATE|NOSCRIPT)$/;
+
+  const num = (name) => String.raw`(?<${name}>\d+(?:,\d{3})*(?:\.\d+)?)\.?`;
+  const PER_100 = String.raw`Per\s*100\s*(?:g\s*\/\s*ml|g|ml)`;
+  const FIGURES = String.raw`\s*Energy\s*${num('servingKj')}\s*kJ\s*${num('per100Kj')}\s*kJ` +
+    String.raw`(?:\s*(?:Calories\s*)?${num('servingCal')}\s*Cal\s*${num('per100Cal')}\s*Cal)?`;
+  const layout = (source) => new RegExp('^' + source + FIGURES, 'i');
+
+  // The four layouts in the brief, from the panel's first cell to the Calories row (optional in all four).
+  // S servings, Z serving size, E/e kJ per serving/100, C/c Cal per serving/100.
+  const LAYOUTS = [
+    // 1. "Servings Per Pack S Serving Size Z Average Quantities per serving Average Quantities per 100 g Energy E kJ e kJ C Cal c Cal" (Z may lack a unit)
+    layout(String.raw`Servings\s*Per\s*Pack\s*:?\s*${num('servings')}\s*Serving\s*Size\s*:?\s*${num('size')}\s*(?<unit>g|ml)?` +
+      String.raw`\s*Average\s*Quantit\w*\s*per\s*serving\s*Average\s*Quantit\w*\s*per\s*100\s*(?:g|ml)`),
+    // 2. "S Serving Per Serving Zg Per 100g Energy EkJ ekJ Calories C Cal c Cal"
+    layout(String.raw`${num('servings')}\s*Servings?\s*Per\s*Serving\s*${num('size')}\s*(?<unit>g|ml)\s*${PER_100}`),
+    // 3. "Servings per pack: S Per Serving ZmL Per 100g/mL Energy EkJ ekJ"
+    layout(String.raw`Servings\s*per\s*pack\s*:\s*${num('servings')}\s*Per\s*Serving\s*${num('size')}\s*(?<unit>g|ml)\s*${PER_100}`),
+    // 4. "S Serving / Z mL Avg quantity Per Serving Per 100mL Energy EkJ ekJ"
+    layout(String.raw`${num('servings')}\s*Servings?\s*\/\s*${num('size')}\s*(?<unit>g|ml)\s*Avg\s*quantity\s*Per\s*Serving\s*${PER_100}`),
+  ];
+
+  function textOf(node) {
+    if (node.nodeType === 3) return node.data;
+    if (node.nodeType !== 1 || SKIP.test(node.nodeName.toUpperCase())) return '';
+    let text = '';
+    for (const child of node.childNodes) text += textOf(child);
+    return BLOCK.test(node.nodeName.toUpperCase()) ? ` ${text} ` : text;
+  }
+
+  const normalise = (text) => text.replace(/\s+/g, ' ').trim();
+  const number = (s) => Number(s.replace(/,/g, ''));
+
+  function figures(index, g) {
+    const result = {
+      kind: 'ok',
+      layout: index + 1,
+      servingKj: number(g.servingKj),
+      per100Kj: number(g.per100Kj),
+      servingSize: number(g.size),
+      unit: g.unit && g.unit.toLowerCase() === 'ml' ? 'mL' : 'g',
+      sizePrinted: g.size.replace(/,/g, ''),
+      servings: number(g.servings),
+    };
+    if (g.servingCal !== undefined) result.servingCal = number(g.servingCal);
+    return result;
+  }
+
+  function inBounds(r) {
+    const ok = (v, lo, hi, openLo = false) => Number.isFinite(v) && (openLo ? v > lo : v >= lo) && v <= hi;
+    return ok(r.servingKj, 0, 10000) && ok(r.per100Kj, 0, 4000) && ok(r.servingSize, 0, 2000, true) &&
+      ok(r.servings, 0, 100, true) && (r.servingCal === undefined || Number.isFinite(r.servingCal));
+  }
+
+  function read(doc) {
+    const root = doc.querySelector('main') || doc.body;
+    if (!root) return { kind: 'none' };
+    const heading = [...root.querySelectorAll('h1, h2, h3, h4, h5, h6')].find((h) => HEADING.test(h.textContent));
+    if (!heading) return { kind: (textOf(root).match(KJ) ? 'unreadable' : 'none') };
+
+    let raw = '';
+    for (let node = heading.nextSibling; node; node = node.nextSibling) raw += textOf(node);
+    const text = normalise(raw);
+    const kjFigures = text.match(KJ) || [];
+    if (kjFigures.length === 0) return { kind: 'none' };
+    if (kjFigures.length !== 2) return { kind: 'unreadable' };
+
+    for (const [index, pattern] of LAYOUTS.entries()) {
+      const match = pattern.exec(text);
+      if (!match) continue;
+      const result = figures(index, match.groups);
+      return inBounds(result) ? result : { kind: 'unreadable' };
+    }
+    return { kind: 'unreadable' };
+  }
+
+  return { read };
+})();
 
 // ---------------------------------------------------------------------------
 // correct: detect and correct Panel Errors (M2, ADR 0004)

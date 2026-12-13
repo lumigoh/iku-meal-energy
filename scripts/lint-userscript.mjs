@@ -171,15 +171,19 @@ function ruleLicense({ root }) {
 }
 
 // --- F5: no product handles or kJ figures from fixtures in the script ----------
-// Live from M1, when test/fixtures/products/ exists. Handle = file name without extension.
+// Every test/fixtures/products/*.html file. Handle = file name without extension.
+// kJ figures are read from the text with tags replaced by spaces, because some panel
+// layouts put the number and "kJ" in separate table cells.
 
 function ruleFixtureValues({ root, text }) {
   const dir = join(root, FIXTURE_PRODUCTS);
   if (!existsSync(dir)) return null;
   for (const file of walk(dir)) {
-    const handle = basename(file, extname(file));
+    if (extname(file) !== '.html') continue;
+    const handle = basename(file, '.html');
     if (new RegExp(`(?<![\\w-])${escapeRegExp(handle)}(?![\\w-])`).test(text)) return `fixture handle in script: ${handle}`;
-    for (const [, figure] of readFileSync(file, 'utf8').matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{3,})(?:\.\d+)?\s*kJ/gi)) {
+    const fixtureText = readFileSync(file, 'utf8').replace(/<[^>]*>/g, ' ').replace(/&nbsp;|&#160;/g, ' ');
+    for (const [, figure] of fixtureText.matchAll(/(?<![\d.,])(\d{1,3}(?:,\d{3})+|\d{3,})(?:\.\d+)?\s*kJ/gi)) {
       const plain = figure.replaceAll(',', '');
       if (ALLOWED_NUMBERS.has(Number(plain))) continue;
       const grouped = Number(plain).toLocaleString('en-AU');
