@@ -151,7 +151,61 @@ const correct = (() => {
 // ---------------------------------------------------------------------------
 // format: Energy Pill lines and tooltip text (M3, ADR 0002)
 // ---------------------------------------------------------------------------
-const format = {};
+// pill(state) → {line1, line2?, tooltip} | null (no pill). state is a corrected panel
+// result ('ok', 'unreadable', 'none'), {kind: 'loading'} or {kind: 'failed', reason}.
+// Tooltip lines are joined with "\n" (the native title attribute shows them as lines).
+// Number rules (PLAN §4): every number goes through Intl.NumberFormat('en-AU'), made per
+// call so it never depends on the runner's locale. kJ, pack figures and worked-out sizes
+// are whole numbers; pack figures are multiplied before rounding; a printed Serving Size
+// keeps its printed decimals; servings and a corrected printed size show as given.
+const format = (() => {
+  const LOCALE = 'en-AU';
+  const DOT = ' \u00b7 ';
+  const UNREADABLE = "Couldn't read the nutrition panel";
+
+  const digits = (n, min, max) =>
+    new Intl.NumberFormat(LOCALE, { minimumFractionDigits: min, maximumFractionDigits: max }).format(n);
+  const whole = (n) => digits(Math.round(n), 0, 0);
+  const asGiven = (n) => digits(n, 0, 20);
+  const asPrinted = (s) => {
+    const decimals = (s.split('.')[1] || '').length;
+    return digits(Number(s), decimals, decimals);
+  };
+
+  function ok(r) {
+    const size = r.sizePrinted !== undefined ? asPrinted(r.sizePrinted) : whole(r.servingSize);
+    const line1 = `${whole(r.servingKj)} kJ${DOT}${size} ${r.unit}`;
+    const tooltip = [`Per serving: ${line1}`];
+    const out = { line1 };
+    if (r.servings > 1) {
+      const servings = `${asGiven(r.servings)} servings`;
+      out.line2 = `per serving${DOT}${servings}`;
+      tooltip.push(`Whole pack: ${servings} = ${whole(r.servingKj * r.servings)} kJ${DOT}` +
+        `${whole(r.servingSize * r.servings)} ${r.unit}`);
+    }
+    if (r.correction) {
+      const printed = r.correction.field === 'kJ'
+        ? `${whole(r.correction.printed)} kJ`
+        : `${asGiven(r.correction.printed)} ${r.unit}`;
+      tooltip.push(`Corrected: panel says ${printed} per serving`);
+    }
+    out.tooltip = tooltip.join('\n');
+    return out;
+  }
+
+  function pill(state) {
+    switch (state.kind) {
+      case 'ok': return ok(state);
+      case 'none': return null;
+      case 'unreadable': return { line1: '? kJ', tooltip: UNREADABLE };
+      case 'loading': return { line1: '\u2026 kJ', tooltip: '' };
+      case 'failed': return { line1: '? kJ', tooltip: String(state.reason) };
+      default: throw new TypeError(`format.pill: unknown kind ${state.kind}`);
+    }
+  }
+
+  return { pill };
+})();
 
 // ---------------------------------------------------------------------------
 // cache: one entry per product handle, 7 days, CACHE_VERSION (M4, ADR 0001)
