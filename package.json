@@ -1,0 +1,16 @@
+{
+  "name": "iku-meal-energy",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Userscript that adds per-serving kJ and serving size to eatiku.com.au product cards.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "linkedom": "0.18.15"
+  }
+}
