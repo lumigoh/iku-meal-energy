@@ -1,5 +1,6 @@
 // M5: cards.create({load}).process(card) on the rendered card fixture (test/fixtures/cards).
-// Rows: A1, A3 (DOM), A5 (DOM), B4 (title), B5 (no controls), D1 (CI part), P6 (second pass).
+// M6: cards.onMutations(records) and the loop rules. Rows: A1, A3 (DOM), A5 (DOM), B4 (title),
+// B5 (no controls), D1 (CI part), G9a/G10 (CI part), P6 (second pass, pill).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -260,4 +261,188 @@ test('ensureStyle adds one style element, once', async () => {
   // The site's .byp-card__badges has pointer-events: none; without this the title
   // tooltip never shows on hover (A5, G3, G4).
   assert.match(p.document.getElementById('ikue-style').textContent, /\.ikue-pill\s*\{[^}]*pointer-events:\s*auto/);
+});
+
+// --- M6: keeping up with the page (G9a, G10, P6) ----------------------------------------------
+
+// An unprocessed copy of a fixture card, owned by the given document (linkedom has no importNode).
+function freshCopy(document, handle) {
+  const source = page().card(handle);
+  const holder = document.createElement('div');
+  holder.innerHTML = source.outerHTML;
+  return holder.firstElementChild;
+}
+
+// The records linkedom reports while op runs. Quirk (test/linkedom.test.mjs): childList records
+// target the observed root, so onMutations has to find Cards from addedNodes as well as targets.
+async function recordsDuring({ document, MutationObserver }, op) {
+  const records = [];
+  const observer = new MutationObserver((list) => records.push(...list));
+  observer.observe(document.body, cards.OBSERVE);
+  await op();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  records.push(...observer.takeRecords());
+  observer.disconnect();
+  return records;
+}
+
+const record = (fields) => ({ type: 'childList', addedNodes: [], removedNodes: [], attributeName: null, ...fields });
+
+test('OBSERVE watches added and removed nodes in the whole subtree, not attributes', () => {
+  assert.deepEqual(cards.OBSERVE, { childList: true, subtree: true });
+});
+
+test('processing every Card a second time makes no DOM mutations (P6)', async () => {
+  const p = page();
+  const view = cards.create(instantLoad());
+  const all = [...p.document.querySelectorAll(cards.CARD)];
+  await Promise.all(all.map((c) => view.process(c)));
+  assert.equal(await mutationsDuring(p, () => Promise.all(all.map((c) => view.process(c)))), 0);
+  assert.equal(p.document.querySelectorAll('.ikue-pill').length, 10);
+});
+
+test("a card with no panel is processed again without a … kJ flash (no mutations)", async () => {
+  const p = page();
+  const card = p.card('the-real-food-club-cap');
+  const view = cards.create(instantLoad());
+  await view.process(card);
+  assert.equal(await mutationsDuring(p, () => view.process(card)), 0);
+  assert.equal(pillOf(card).length, 0);
+});
+
+test('a site that removes the pill gets it back with the result, never … kJ', async () => {
+  const p = page();
+  const card = p.card('rich-mushroom-super-spinach-fettuccine');
+  const slow = manualLoad();
+  let answerAtOnce = true;
+  const view = cards.create({ load: (h) => (answerAtOnce ? Promise.resolve(RESULTS[h]) : slow.load(h)) });
+  await view.process(card);
+  answerAtOnce = false;
+  const box = card.querySelector('.byp-card__badges');
+  const pill = card.querySelector('.ikue-pill');
+  pill.remove();
+  const done = view.onMutations([record({ target: box, removedNodes: [pill] })]);
+  assert.equal(pillOf(card).length, 0, 'no … kJ while the result loads');
+  slow.answer('rich-mushroom-super-spinach-fettuccine', RESULTS['rich-mushroom-super-spinach-fettuccine']);
+  await done;
+  assert.equal(card.querySelector('.ikue-pill').textContent, '2,410 kJ · 400 g');
+});
+
+test('a removed card replaced by a fresh copy gets one pill from onMutations', async () => {
+  const p = page();
+  const { load, asked } = instantLoad();
+  const view = cards.create({ load });
+  for (const c of p.document.querySelectorAll(cards.CARD)) await view.process(c);
+  const old = p.card('calming-chickpea-korma-to-share');
+  const slot = old.parentNode;
+  const fresh = freshCopy(p.document, 'calming-chickpea-korma-to-share');
+  assert.equal(pillOf(fresh).length, 0, 'the copy starts with no pill');
+
+  const records = await recordsDuring(p, () => {
+    old.remove();
+    slot.appendChild(fresh);
+  });
+  asked.length = 0;
+  await view.onMutations(records);
+
+  assert.deepEqual(asked, ['calming-chickpea-korma-to-share'], 'only the new card is processed');
+  assert.equal(pillOf(fresh).length, 1);
+  assert.deepEqual(linesOf(fresh.querySelector('.ikue-pill')), ['2,080 kJ · 250 g', 'per serving · 2 servings']);
+  assert.equal(p.document.querySelectorAll('.ikue-pill').length, 10, 'one pill per Card, none left behind');
+});
+
+test('a list item holding several fresh cards gets a pill on each', async () => {
+  const p = page();
+  const { load, asked } = instantLoad();
+  const view = cards.create({ load });
+  const grid = p.card('bonsoy-1l').closest('ul');
+  const item = p.document.createElement('li');
+  item.appendChild(freshCopy(p.document, 'bonsoy-1l'));
+  item.appendChild(freshCopy(p.document, 'maple-kick-snack-mix'));
+  const records = await recordsDuring(p, () => grid.appendChild(item));
+  await view.onMutations(records);
+  assert.deepEqual(asked.sort(), ['bonsoy-1l', 'maple-kick-snack-mix']);
+  assert.equal(item.querySelectorAll('.ikue-pill').length, 2);
+});
+
+test('the records our own processing makes are ignored, so the observer cannot loop', async () => {
+  for (const handle of ['rich-mushroom-super-spinach-fettuccine', 'the-real-food-club-cap']) {
+    const p = page();
+    const card = handle === 'the-real-food-club-cap' ? p.card(handle) : p.synthetic();
+    const view = cards.create(instantLoad({ ...RESULTS, 'bonsoy-1l': RESULTS['bonsoy-1l'] }));
+    const records = await recordsDuring(p, () => view.process(card));
+    assert.ok(records.length > 0, `${handle}: processing wrote something`);
+    const again = instantLoad();
+    await cards.create(again).onMutations(records);
+    assert.deepEqual(again.asked, [], `${handle}: nothing processed again`);
+  }
+});
+
+test('records inside the pill and attribute records on .ikue-bottom are ignored', async () => {
+  const p = page();
+  const card = p.card('maple-kick-snack-mix');
+  await cards.create(instantLoad()).process(card);
+  const pill = card.querySelector('.ikue-pill');
+  const bottom = p.document.createElement('div');
+  bottom.className = 'ikue-bottom';
+  card.querySelector('.byp-card__media').appendChild(bottom);
+  const { load, asked } = instantLoad();
+  await cards.create({ load }).onMutations([
+    record({ type: 'characterData', target: pill.firstChild.firstChild }),
+    record({ type: 'childList', target: pill, addedNodes: [p.document.createElement('span')] }),
+    record({ type: 'attributes', target: pill, attributeName: 'title' }),
+    record({ type: 'attributes', target: bottom, attributeName: 'class' }),
+    record({ type: 'childList', target: card.querySelector('.byp-card__badges'), addedNodes: [pill] }),
+  ]);
+  assert.deepEqual(asked, []);
+});
+
+test('a change elsewhere in a card processes that card once; changes outside cards do nothing', async () => {
+  const p = page();
+  const card = p.card('rich-mushroom-super-spinach-fettuccine');
+  const badge = card.querySelector('.byp-badge');
+  const { load, asked } = instantLoad();
+  const view = cards.create({ load });
+  await view.onMutations([
+    record({ type: 'attributes', target: badge, attributeName: 'class' }),
+    record({ type: 'childList', target: badge, addedNodes: [p.document.createTextNode('Best Seller')] }),
+    record({ type: 'characterData', target: badge.firstChild }),
+    record({ type: 'childList', target: p.document.body, addedNodes: [p.document.createElement('form')] }),
+  ]);
+  assert.deepEqual(asked, ['rich-mushroom-super-spinach-fettuccine']);
+  assert.equal(pillOf(card).length, 1);
+});
+
+test('a card pointed at another product while loading keeps the old result off it', async () => {
+  const p = page();
+  const card = p.card('rich-mushroom-super-spinach-fettuccine');
+  const slow = manualLoad();
+  const done = cards.create(slow).process(card);
+  card.querySelector('a.byp-card__image-link').setAttribute('data-handle', 'maple-kick-snack-mix');
+  slow.answer('rich-mushroom-super-spinach-fettuccine', RESULTS['rich-mushroom-super-spinach-fettuccine']);
+  await done;
+  assert.equal(card.querySelector('.ikue-pill').textContent, '… kJ', 'not 2,410 kJ');
+});
+
+test('with a live linkedom observer, a fresh card gets its pill and the observer goes quiet', async () => {
+  const p = page();
+  const view = cards.create(instantLoad());
+  let batches = 0;
+  const observer = new p.MutationObserver((records) => {
+    batches += 1;
+    view.onMutations(records);
+  });
+  for (const c of p.document.querySelectorAll(cards.CARD)) await view.process(c);
+  observer.observe(p.document.body, cards.OBSERVE);
+  const fresh = freshCopy(p.document, 'maple-kick-snack-mix');
+  p.card('maple-kick-snack-mix').replaceWith(fresh);
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  for (let i = 0; i < 5; i += 1) await tick();
+  const settled = batches;
+  for (let i = 0; i < 20; i += 1) await tick();
+  observer.disconnect();
+  assert.equal(pillOf(fresh).length, 1);
+  assert.deepEqual(linesOf(fresh.querySelector('.ikue-pill')), ['852 kJ · 40 g', 'per serving · 3 servings']);
+  assert.ok(settled <= 3, `settled after ${settled} batches`);
+  assert.equal(batches, settled, 'no more batches once settled');
 });

@@ -362,15 +362,24 @@ const loader = (() => {
 // ---------------------------------------------------------------------------
 // cards: find Cards, add the Energy Pill, move Site Badges (M5-M7, ADR 0003)
 // ---------------------------------------------------------------------------
-// create({load}) → {process(card), ensureStyle(doc)}. A Card is div.byp-card.product-card;
-// search-result rows (div.product-card--list) are not Cards. The pill is
-// span.byp-badge.ikue-pill, first in the card's .byp-card__badges (created as
+// create({load}) → {process(card), ensureStyle(doc), onMutations(records)}. A Card is
+// div.byp-card.product-card; search-result rows (div.product-card--list) are not Cards. The
+// pill is span.byp-badge.ikue-pill, first in the card's .byp-card__badges (created as
 // div.byp-card__badges.ikue-badges when the card has none), with one span.ikue-pill__line
 // per line and the tooltip in its title. process shows "… kJ" only while a card has no
 // pill yet, then the loaded result. Every write compares first, so processing a card that
 // is already right makes no DOM mutations (P6). Elements come from card.ownerDocument.
+// onMutations processes each Card a batch of MutationRecords added or changed, once, and
+// ignores our own writes (PLAN §2): records inside the pill, attribute records on
+// .ikue-bottom, and records that only add our pill or container. OBSERVE is what main
+// passes to observe(document.body, …).
 const cards = (() => {
   const CARD = 'div.byp-card.product-card';
+  // Tabs, filters and sort hide or move the same Card elements (checked live, M6), so the
+  // observer only has to catch Cards that are added or rebuilt: childList is enough. Not
+  // attributes: the site's wishlist widget rewrites hundreds of them on every click.
+  const OBSERVE = { childList: true, subtree: true };
+  const OURS = '.ikue-pill, .ikue-badges';
   const PILL_CLASS = 'byp-badge ikue-pill';
   const LINE_CLASS = 'ikue-pill__line';
   const STYLE_ID = 'ikue-style';
@@ -446,11 +455,53 @@ const cards = (() => {
   }
 
   function create({ load }) {
+    // The handle each card last showed a result for. A card whose result is 'none' has no
+    // pill, and must not get "… kJ" again on the next pass: inserting and removing it would
+    // be mutations, the observer would see them, and process the card again, for ever.
+    const shown = new WeakMap();
+
     function process(card) {
       const handle = handleOf(card);
       if (!handle) return Promise.resolve();
-      if (!card.querySelector('.ikue-pill')) render(card, format.pill({ kind: 'loading' }));
-      return Promise.resolve(load(handle)).then((state) => render(card, format.pill(state)));
+      if (!card.querySelector('.ikue-pill') && shown.get(card) !== handle) {
+        render(card, format.pill({ kind: 'loading' }));
+      }
+      return Promise.resolve(load(handle)).then((state) => {
+        // The site may have pointed this card at another product while we loaded.
+        if (handleOf(card) !== handle) return;
+        render(card, format.pill(state));
+        shown.set(card, handle);
+      });
+    }
+
+    const isElement = (node) => node && node.nodeType === 1;
+    const elementOf = (node) => (isElement(node) ? node : node && node.parentNode);
+    const inPill = (node) => {
+      const el = elementOf(node);
+      return Boolean(el && el.closest && el.closest('.ikue-pill'));
+    };
+    const ours = (node) => isElement(node) && node.matches(OURS);
+
+    function cardsIn(record, found) {
+      if (inPill(record.target)) return;
+      if (record.type === 'attributes' && isElement(record.target) && record.target.matches('.ikue-bottom')) return;
+      const added = [...(record.addedNodes || [])];
+      if (record.type === 'childList' && added.length > 0 && added.every(ours) && !(record.removedNodes || []).length) return;
+      const target = elementOf(record.target);
+      const around = target && target.closest ? target.closest(CARD) : null;
+      if (around) found.add(around);
+      for (const node of added) {
+        if (!isElement(node) || inPill(node)) continue;
+        if (node.matches(CARD)) found.add(node);
+        else if (node.closest(CARD)) found.add(node.closest(CARD));
+        for (const card of node.querySelectorAll(CARD)) found.add(card);
+      }
+    }
+
+    function onMutations(records) {
+      const found = new Set();
+      for (const record of records) cardsIn(record, found);
+      return Promise.all([...found].map(process));
     }
 
     function ensureStyle(doc) {
@@ -461,14 +512,14 @@ const cards = (() => {
       (doc.head || doc.documentElement).appendChild(style);
     }
 
-    return { process, ensureStyle };
+    return { process, ensureStyle, onMutations };
   }
 
-  return { CARD, create };
+  return { CARD, OBSERVE, create };
 })();
 
 // ---------------------------------------------------------------------------
-// main: wire the sections to browser globals (M5)
+// main: wire the sections to browser globals (M5), and keep up with the page (M6)
 // ---------------------------------------------------------------------------
 function main() {
   const storage = {
@@ -491,6 +542,7 @@ function main() {
   const view = cards.create({ load });
   view.ensureStyle(document);
   for (const card of document.querySelectorAll(cards.CARD)) view.process(card);
+  new MutationObserver((records) => view.onMutations(records)).observe(document.body, cards.OBSERVE);
 }
 
 // ---------------------------------------------------------------------------
