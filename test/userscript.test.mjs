@@ -51,7 +51,7 @@ const noPanel = (handle) =>
 function browserStubs() {
   const { document } = parseHTML(fixture('cards/byop.html'));
   const storage = new Map([['other-setting', 1]]);
-  const calls = { menu: [], fetch: [], setTimeout: [], observers: 0 };
+  const calls = { menu: [], fetch: [], setTimeout: [], observers: [] };
   const globals = {
     GM_info: { script: { name: 'IKU Meal Energy' }, scriptHandler: 'stub' },
     GM_getValue: (key, fallback) => (storage.has(key) ? storage.get(key) : fallback),
@@ -70,8 +70,8 @@ function browserStubs() {
     DOMParser,
     setTimeout: (fn, ms) => (calls.setTimeout.push(ms), setTimeout(fn, 0)),
     MutationObserver: class {
-      constructor() { calls.observers += 1; }
-      observe() {}
+      constructor(callback) { this.callback = callback; this.observed = []; calls.observers.push(this); }
+      observe(target, options) { this.observed.push({ target, options }); }
       disconnect() {}
     },
     URL,
@@ -117,4 +117,35 @@ test('main registers "Clear kJ cache", fetches each card once from location.orig
   assert.ok(handles.every((h) => storage.has(`kj:${h}`)), 'results cached in GM storage');
   calls.menu[0][1]();
   assert.deepEqual([...storage.keys()], ['other-setting'], 'Clear kJ cache removes only kj: keys');
+});
+
+test('main attaches one MutationObserver on document.body that gives fresh cards a pill (G9a, G10)', async () => {
+  const { globals, document, calls } = browserStubs();
+  vm.runInContext(readFileSync(SCRIPT, 'utf8'), vm.createContext({ ...globals }), { filename: 'iku-meal-energy.user.js' });
+  await settle(() => document.querySelectorAll('.ikue-pill').length === 10 && !document.querySelector('.ikue-pill:not([title])'));
+
+  assert.equal(calls.observers.length, 1);
+  const [observer] = calls.observers;
+  assert.equal(observer.observed.length, 1);
+  assert.ok(observer.observed[0].target === document.body, 'observes document.body');
+  assert.deepEqual({ ...observer.observed[0].options }, { childList: true, subtree: true });
+
+  // The site rebuilds a card: an unprocessed copy replaces the processed one.
+  const old = [...document.querySelectorAll('.byp-card.product-card')]
+    .find((c) => c.querySelector('[data-handle="maple-kick-snack-mix"]') && !c.closest('[data-fixture]'));
+  const holder = document.createElement('div');
+  holder.innerHTML = parseHTML(fixture('cards/byop.html')).document
+    .querySelector('.byp-card.product-card:has([data-handle="maple-kick-snack-mix"])').outerHTML;
+  const fresh = holder.firstElementChild;
+  assert.ok(fresh.querySelector('.ikue-pill') === null);
+  const slot = old.parentNode;
+  old.remove();
+  slot.appendChild(fresh);
+  const fetches = calls.fetch.length;
+  observer.callback([{ type: 'childList', target: slot, addedNodes: [fresh], removedNodes: [old] }], observer);
+  await settle(() => fresh.querySelector('.ikue-pill[title]'));
+
+  assert.equal(fresh.querySelectorAll('.ikue-pill').length, 1);
+  assert.equal(fresh.querySelector('.ikue-pill').firstChild.textContent, '852 kJ · 40 g');
+  assert.equal(calls.fetch.length, fetches, 'answered from the cache, no new fetch');
 });
