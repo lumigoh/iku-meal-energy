@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IKU Meal Energy
 // @namespace    iku-meal-energy
-// @version      0.0.0
+// @version      1.0.0
 // @description  Adds per-serving kJ and serving size to eatiku.com.au product cards.
 // @license      MIT
 // @match        https://eatiku.com.au/*
