@@ -1,0 +1,55 @@
+# Test fixtures
+
+Saved copies of IKU's pages, for tests only. They are IKU's content: the repo is private, and before it goes public they must be cut down to the nutrition section or replaced with synthetic panels (PLAN §8).
+
+Never edit a fixture once it's committed. When IKU changes a layout, capture a new one and add a row here.
+
+## Product pages (`products/`)
+
+Raw server HTML, as `fetch` sees it: never "Save page as" or an `outerHTML` copy, which include markup the site's scripts add.
+
+To add one:
+
+```bash
+curl -sL https://eatiku.com.au/products/<handle> -o /tmp/<handle>.html
+node scripts/trim-fixture.mjs /tmp/<handle>.html test/fixtures/products/<handle>.html
+```
+
+`scripts/trim-fixture.mjs` keeps the `link[rel=canonical]` and `meta[property="og:type"]` tags from `<head>`, and the `<main>…</main>` slice, copied as strings. The file name is the product handle. The F5 lint reads handles and kJ figures from every file here, so none of them can be hard-coded in the script.
+
+If curl gets `429 local_rate_limited` (`Retry-After: 60`), slow down. A VPN made it much worse on 2026-12-13: on a normal connection, 12 requests a minute were fine.
+
+**Product-identity marker** (for the M4 loader): `link[rel=canonical]`, whose `href` path is `/products/<handle>`. All 63 product pages captured on 2026-12-13 had it, including the gift card, merch and curated sets. They also all had `meta[property="og:type"][content="product"]`, but that doesn't name the product, so the canonical link is the check.
+
+### Real
+
+All captured on 2026-12-13 from `https://eatiku.com.au/products/<handle>` with `curl -sL`.
+
+| File (handle) | Product | Layout | Covers |
+|---|---|---|---|
+| `rich-mushroom-super-spinach-fettuccine.html` | Rich Mushroom & Super Spinach Fettuccine | 1 | Serving Size with no unit; G2 |
+| `chunky-pumpkin-tempeh-pie.html` | Chunky Pumpkin & Tempeh Pie | 2 | layout 2 with Calories |
+| `bonsoy-1l.html` | Bonsoy 1L | 3 | mL, 5 servings, no Calories |
+| `glow-green.html` | Glow | 4 | layout-4 juice, no Calories |
+| `beetroot-and-red-cabbage-pickled.html` | Pickled Beetroot and Red Cabbage | 2 | fractional servings (12.5) |
+| `calming-chickpea-korma-to-share.html` | Calming Chickpea Korma – To Share | 1 | 2 servings; G3 |
+| `cacao-cocoa-sago-cup-6-pack.html` | Cacao Cocoa Sago Cup (6 Pack) | 2 | panel describes one cup: 1 serving (B4) |
+| `maple-kick-snack-mix.html` | Maple Kick Snack Mix | 1 | Panel Error: printed kJ wrong (M2) |
+| `iku-protein-mix-snacks.html` | IKU Protein Mix | 1 | Panel Error: serving size wrong (M2); panel says 1 serving |
+| `immunity-shot-three-pack.html` | Immunity Shot (Three Pack) | 4 | Panel Error: serving size wrong, no Calories (M2); decimal kJ |
+| `the-real-food-club-cap.html` | The Real Food Club Cap | — | merch: no panel → `none` |
+| `iku-gift-card.html` | IKU Gift Card | — | no panel → `none` |
+| `real-food-reset.html` | Real Food Reset | — | curated set: no panel → `none` |
+| `multi-pack-mix-juice.html` | Multi Pack Mix Juice | — | heading, no figures → `none` |
+
+### Synthetic
+
+Each is a copy of a real fixture above with one edit. Each one must read as `unreadable`.
+
+| File | Made from | Edit |
+|---|---|---|
+| `synthetic-unrecognised-layout.html` | Fettuccine | The Energy table row moved above the "Servings Per Pack" row. |
+| `synthetic-partial-match.html` | Fettuccine | An extra row after Energy: "Energy from fat", 900 kJ, 225 kJ. |
+| `synthetic-out-of-bounds.html` | Fettuccine | Per-serving energy cell `2410` → `99,999`. |
+| `synthetic-renamed-heading.html` | Fettuccine | Heading "Nutrition information: …" → "Nutrition facts: …". |
+| `synthetic-no-size.html` | Chunky Pumpkin & Tempeh Pie | Header cell "Per Serving 290g" → "Per Serving". |
