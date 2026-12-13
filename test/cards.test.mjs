@@ -81,8 +81,9 @@ test('processing inserts exactly one .ikue-pill into .byp-card__badges, with cla
   assert.deepEqual(linesOf(pill), [view.line1]);
   assert.equal(pill.textContent, '2,410 kJ · 400 g');
   assert.equal(pill.getAttribute('title'), view.tooltip);
-  // The Site Badge is still there (M7 moves it), after the pill.
-  assert.equal(pill.nextSibling.textContent, 'Best Seller');
+  // The Site Badge has moved to the bottom row (M7), so the pill is alone top-left.
+  assert.ok(pill.nextSibling === null);
+  assert.equal(card.querySelector('.ikue-bottom .byp-badge').textContent, 'Top');
 });
 
 test('two lines for more than one serving, tooltip with the Whole pack line', async () => {
@@ -288,8 +289,8 @@ async function recordsDuring({ document, MutationObserver }, op) {
 
 const record = (fields) => ({ type: 'childList', addedNodes: [], removedNodes: [], attributeName: null, ...fields });
 
-test('OBSERVE watches added and removed nodes in the whole subtree, not attributes', () => {
-  assert.deepEqual(cards.OBSERVE, { childList: true, subtree: true });
+test('OBSERVE watches added and removed nodes and text edits in the whole subtree, not attributes', () => {
+  assert.deepEqual(cards.OBSERVE, { childList: true, characterData: true, subtree: true });
 });
 
 test('processing every Card a second time makes no DOM mutations (P6)', async () => {
