@@ -61,3 +61,13 @@ Hand-made, not exported from a browser: it has no cookies and only `example.test
 | File | Used by | Contents |
 |---|---|---|
 | `inflight.har` | `test/har-inflight.test.mjs` (M4) | Host `example.test`. Five counted `/products/<handle>` fetches, with at most 3 in flight; `d` starts exactly when `a` ends. Seven uncounted requests overlapping `a`–`c`: `/cdn/shop/products/x.jpg`, `/products/x.js`, `/products/x/reviews`, `other.test/products/x`, `/products/y` with `Sec-Purpose: prefetch`, `/products/z` with `Purpose: prefetch`, and a `document` load of `/products/w`. The tool prints `requests=5 max_inflight=3`. |
+
+## Cards (`cards/`)
+
+Unlike product pages, cards are processed in the live page, so this fixture is the **rendered** DOM (after the site's own scripts ran, e.g. the wishlist heart), not server HTML. Captured 2026-12-13 in a browser with no userscript running: the product grid's `outerHTML`, trimmed to the cards below in their own sections. The copy was checked byte-for-byte against the page (SHA-256 of the grid). Line endings are LF.
+
+| File | Contents |
+|---|---|
+| `byop.html` | **Real** grid of `/collections/build-your-own-pack`, 10 cards: Miso Soba Protein Bowl (`New`, Protein Rich), Shiitake Udon (empty badges container), Crispy Tofu Katsu Curry (`Air Fryer`, Protein Rich), Rich Mushroom & Super Spinach Fettuccine (`Best Seller`, Protein Rich), Smoky Pinto Enchiladas (`Air Fryer`, no Diet Label), Calming Chickpea Korma – To Share (`New`, no Diet Label), Maple Kick Snack Mix, Cacao Cocoa Sago Cup (6 Pack), Bonsoy 1L, The Real Food Club Cap (merch). **Synthetic** (`[data-fixture="synthetic-no-badges-container"]`): the Bonsoy card with its `.byp-card__badges` container removed; every live card has one, empty or not. **Real** search-result row: the first row of `/search?q=korma` (`div.product-card.product-card--list`, not a Card). |
+
+On 2026-12-13 all 93 BYOP cards had a `.byp-card__badges` container (70 empty), Site Badges were only `New`, `Best Seller` and `Air Fryer` (`Air Fryer` uses the `byp-badge--new` class), and 7 products appeared in two sections.
