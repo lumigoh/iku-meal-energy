@@ -34,6 +34,8 @@ bash scripts/check
 
 One test file: `node --test test/<name>.test.mjs`.
 
+Live checks G11 and G12: save the Network panel as a HAR, then `node scripts/har-inflight.mjs <file.har>` prints `requests=N max_inflight=M` for the product pages the script requested (not images, `.js`, other hosts or the site's prefetches). HAR exports can contain cookies: keep them out of the repo.
+
 ### Testing notes
 
 - Tests never touch the live site. Use the origin `https://example.test`.

@@ -210,12 +210,154 @@ const format = (() => {
 // ---------------------------------------------------------------------------
 // cache: one entry per product handle, 7 days, CACHE_VERSION (M4, ADR 0001)
 // ---------------------------------------------------------------------------
-const cache = {};
+// create({storage, now}) → {get(handle), set(handle, result), clearCache()}.
+// storage is {get(key), set(key, value), delete(key), keys()}: a Map in tests, the GM_*
+// functions in main. One key per product, "kj:<handle>" → {v, at, result}, so two tabs
+// never overwrite each other's results. An entry is a hit while it is under 7 days old
+// and has this CACHE_VERSION; bump CACHE_VERSION whenever panel or correct changes.
+const cache = (() => {
+  const CACHE_VERSION = 1;
+  const PREFIX = 'kj:';
+  const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+  function create({ storage, now }) {
+    function get(handle) {
+      const entry = storage.get(PREFIX + handle);
+      if (!entry || typeof entry !== 'object' || entry.v !== CACHE_VERSION || !entry.result) return undefined;
+      const age = now() - entry.at;
+      return age >= 0 && age < MAX_AGE_MS ? entry.result : undefined;
+    }
+    function set(handle, result) {
+      storage.set(PREFIX + handle, { v: CACHE_VERSION, at: now(), result });
+    }
+    function clearCache() {
+      for (const key of [...storage.keys()]) if (key.startsWith(PREFIX)) storage.delete(key);
+    }
+    return { get, set, clearCache };
+  }
+
+  return { CACHE_VERSION, PREFIX, MAX_AGE_MS, create };
+})();
 
 // ---------------------------------------------------------------------------
 // loader: product-page request queue, dedupe, 429 retry, identity check (M4)
 // ---------------------------------------------------------------------------
-const loader = {};
+// createLoader({fetch, origin, parseHtml, cache, sleep, limit}) → {load(handle)}.
+// load resolves (never rejects) to a corrected panel result or {kind: 'failed', reason}.
+// A cached handle makes no request; a handle already in flight shares its promise; at
+// most `limit` requests run at once (a 429's wait keeps its slot). A response counts only
+// if it is 2xx, its url is this origin's /products/<handle>, and the page's canonical link
+// path is /products/<handle>. Results from such a page are cached; failures never are.
+const loader = (() => {
+  const HANDLE = /^[a-z0-9][a-z0-9-]*$/i;
+  const RETRY_CAP_MS = 10000;
+  const RETRY_DEFAULT_MS = 2000;
+  const NOT_PRODUCT = 'Not a product page';
+  const RATE_LIMITED = 'Site is rate-limiting (429)';
+  const NETWORK = "Product page didn't load (network error)";
+
+  const failed = (reason) => ({ kind: 'failed', reason });
+
+  function retryDelay(headers) {
+    const value = headers && typeof headers.get === 'function' ? headers.get('Retry-After') : null;
+    if (value === null || value === undefined || !/^\s*\d+\s*$/.test(value)) return RETRY_DEFAULT_MS;
+    return Math.min(Number(value) * 1000, RETRY_CAP_MS);
+  }
+
+  function pathOf(href, base) {
+    try {
+      return new URL(href, base);
+    } catch {
+      return null;
+    }
+  }
+
+  function createLoader({ fetch, origin, parseHtml, cache, sleep, limit = 4 }) {
+    const inFlight = new Map();
+    const waiting = [];
+    let running = 0;
+
+    function schedule(task) {
+      return new Promise((resolve) => {
+        waiting.push(() => task().then(resolve));
+        next();
+      });
+    }
+    function next() {
+      while (running < limit && waiting.length > 0) {
+        const start = waiting.shift();
+        running += 1;
+        start().finally(() => {
+          running -= 1;
+          next();
+        });
+      }
+    }
+
+    async function request(url) {
+      let response = await fetch(url);
+      if (response.status === 429) {
+        await sleep(retryDelay(response.headers));
+        response = await fetch(url);
+        if (response.status === 429) return { failure: RATE_LIMITED };
+      }
+      return { response };
+    }
+
+    async function fetchProduct(handle) {
+      const path = '/products/' + handle;
+      const url = new URL(path, origin).href;
+      let response;
+      try {
+        const outcome = await request(url);
+        if (outcome.failure) return { result: failed(outcome.failure) };
+        response = outcome.response;
+      } catch {
+        return { result: failed(NETWORK) };
+      }
+      if (!(response.status >= 200 && response.status < 300)) {
+        return { result: failed(`Product page didn't load (HTTP ${response.status})`) };
+      }
+      const landed = pathOf(response.url, origin);
+      if (!landed || landed.origin !== new URL(origin).origin || landed.pathname !== path) {
+        return { result: failed(NOT_PRODUCT) };
+      }
+      let text;
+      try {
+        text = await response.text();
+      } catch {
+        return { result: failed(NETWORK) };
+      }
+      try {
+        const doc = parseHtml(text);
+        const canonical = doc.querySelector('link[rel="canonical"]');
+        const named = canonical && pathOf(canonical.getAttribute('href'), origin);
+        if (!named || named.pathname !== path) return { result: failed(NOT_PRODUCT) };
+        return { result: correct.apply(panel.read(doc)), cacheable: true };
+      } catch {
+        return { result: failed("Couldn't read the product page") };
+      }
+    }
+
+    function load(handle) {
+      if (typeof handle !== 'string' || !HANDLE.test(handle)) return Promise.resolve(failed(NOT_PRODUCT));
+      const cached = cache.get(handle);
+      if (cached) return Promise.resolve(cached);
+      if (inFlight.has(handle)) return inFlight.get(handle);
+      const promise = schedule(() => fetchProduct(handle)).then(({ result, cacheable }) => {
+        if (cacheable) cache.set(handle, result);
+        inFlight.delete(handle);
+        return result;
+      });
+      inFlight.set(handle, promise);
+      return promise;
+    }
+
+    return { load };
+  }
+
+  return { createLoader, retryDelay };
+})();
 
 // ---------------------------------------------------------------------------
 // cards: find Cards, add the Energy Pill, move Site Badges (M5-M7, ADR 0003)
