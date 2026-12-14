@@ -241,11 +241,20 @@ test('an unreadable Retry-After → sleeps 2,000 ms', async () => {
 });
 
 test('429 twice → "Site is rate-limiting (429)", not cached, no third fetch', async () => {
-  const { site, storage, slept, load } = setup(() => ({ status: 429, headers: { 'Retry-After': '1' } }));
-  assert.deepEqual(await load('x'), { kind: 'failed', reason: RATE_LIMITED });
+  const { site, storage, store, slept, load } = setup((url, n) =>
+    n <= 2 ? { status: 429, headers: { 'Retry-After': '1' } } : servePage(url));
+  const failure = { kind: 'failed', reason: RATE_LIMITED };
+  assert.deepEqual(await load('x'), failure);
+  assert.equal(storage.size, 0);
+  store.clearCache();
+  assert.deepEqual(await load('x'), failure);
   assert.equal(site.calls.length, 2);
   assert.deepEqual(slept, [1000]);
   assert.equal(storage.size, 0);
+  const nextVisit = loader.createLoader({ fetch: site.fakeFetch, origin: ORIGIN, parseHtml, cache: store, sleep: async () => {} });
+  assert.deepEqual(await nextVisit.load('x'), { kind: 'none' });
+  assert.equal(site.calls.length, 3);
+  assert.deepEqual(store.get('x'), { kind: 'none' });
 });
 
 test('a 429 wait keeps its slot: no other request starts meanwhile', async () => {

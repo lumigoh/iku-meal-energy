@@ -44,6 +44,12 @@ test('ok, none and unreadable results are all stored and read back', () => {
   }
 });
 
+test('fresh version-1 entries with potentially wrong serving units are ignored', () => {
+  const { storage, clock, c } = setup();
+  storage.set('kj:drink', { v: 1, at: clock.t, result: OK });
+  assert.equal(c.get('drink'), undefined);
+});
+
 test('a CACHE_VERSION mismatch is a miss', () => {
   const { storage, clock, c } = setup();
   for (const v of [cache.CACHE_VERSION - 1, cache.CACHE_VERSION + 1, undefined]) {
