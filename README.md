@@ -41,6 +41,15 @@ Then reload. There is no confirmation: the command deletes every cached result a
 
 ## Develop
 
+How it was planned and built:
+
+- [`docs/BRIEF.md`](docs/BRIEF.md): what the script is for, and its constraints.
+- [`docs/PLAN.md`](docs/PLAN.md): the design and the milestones M0–M8.
+- [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md): every requirement and how it's checked.
+- [`docs/adr/`](docs/adr/): the decisions, and why.
+- [`docs/GLOSSARY.md`](docs/GLOSSARY.md): the terms used in code and docs.
+- [`docs/history/`](docs/history/README.md): the Issues and pull requests from before the repo went public (see [History](#history)).
+
 Node 24 or later.
 
 ```bash
@@ -61,6 +70,10 @@ Live checks G11 and G12: save the Network panel as a HAR, then `node scripts/har
 
 - Tests never touch the live site. Use the origin `https://example.test`.
 - linkedom's `MutationObserver` reports a record for every kind of DOM write and none for reads, so the zero-mutation tests (P6) count records from it directly. Its records differ from a browser's: there are no `characterData` records (text writes arrive as `childList`), `childList` records target the observed root rather than the parent, and a class change gives two `attributes` records. Assert on the record count, not the record details, and build records by hand when calling `cards.onMutations`. `test/linkedom.test.mjs` pins this behaviour.
+
+## History
+
+This repository went public on 2026-12-14, at version 1.0.2. Development before that happened in a private repository, so this one has no Issues or pull requests from that time. The commit history is complete, but it was rewritten so the test fixtures hold no copies of IKU's pages, which changed every commit ID. In commit messages up to then, `#1`–`#25` refer to the private repository's Issues and pull requests, which are archived in [`docs/history/`](docs/history/README.md) with their original text and dates, along with a map from the old commit IDs to the new ones.
 
 ## Licence
 
