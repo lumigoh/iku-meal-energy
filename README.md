@@ -41,6 +41,15 @@ Then reload. There is no confirmation: the command deletes every cached result a
 
 ## Develop
 
+How it was planned and built:
+
+- [`docs/BRIEF.md`](docs/BRIEF.md): what the script is for, and its constraints.
+- [`docs/PLAN.md`](docs/PLAN.md): the design and the milestones M0–M8.
+- [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md): every requirement and how it's checked.
+- [`docs/adr/`](docs/adr/): the decisions, and why.
+- [`docs/GLOSSARY.md`](docs/GLOSSARY.md): the terms used in code and docs.
+- [`docs/history/`](docs/history/README.md): the Issues and pull requests from before the repo went public (see [History](#history)).
+
 Node 24 or later.
 
 ```bash
