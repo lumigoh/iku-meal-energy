@@ -425,6 +425,26 @@ test('a card pointed at another product while loading keeps the old result off i
   assert.equal(card.querySelector('.ikue-pill').textContent, '… kJ', 'not 2,410 kJ');
 });
 
+test('a card that shows a result and is pointed at another product shows … kJ until the new one loads', async () => {
+  const p = page();
+  const card = p.card('rich-mushroom-super-spinach-fettuccine');
+  // Every load of the new product waits for one shared answer.
+  let release;
+  const later = new Promise((resolve) => { release = resolve; });
+  let answerAtOnce = true;
+  const view = cards.create({ load: (h) => (answerAtOnce ? Promise.resolve(RESULTS[h]) : later) });
+  await view.process(card);
+  answerAtOnce = false;
+  card.querySelector('a.byp-card__image-link').setAttribute('data-handle', 'maple-kick-snack-mix');
+  const done = view.process(card);
+  assert.equal(card.querySelector('.ikue-pill').textContent, '… kJ', 'not the old 2,410 kJ');
+  let again;
+  assert.equal(await mutationsDuring(p, () => { again = view.process(card); }), 0, 'a pass while loading makes no mutations');
+  release(RESULTS['maple-kick-snack-mix']);
+  await Promise.all([done, again]);
+  assert.match(card.querySelector('.ikue-pill').textContent, /^852 kJ/);
+});
+
 test('with a live linkedom observer, a fresh card gets its pill and the observer goes quiet', async () => {
   const p = page();
   const view = cards.create(instantLoad());

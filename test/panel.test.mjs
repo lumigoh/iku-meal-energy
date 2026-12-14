@@ -162,3 +162,24 @@ test('a page with no <main> falls back to <body>', () => {
 test('no heading and no kJ anywhere → none', () => {
   assert.deepEqual(read(page('<p>Just a cap.</p>', { heading: 'About' })), { kind: 'none' });
 });
+
+// --- layout 1 with a unitless Serving Size takes the unit of the per-100 column (review #2) ----
+
+const layout1 = (size, per100Unit) =>
+  `<table><tr><td>Servings Per Pack 1</td></tr><tr><td>Serving Size ${size}</td></tr>` +
+  `<tr><td></td><td>Average Quantities per serving</td><td>Average Quantities per 100 ${per100Unit}</td></tr>` +
+  `<tr><td>Energy</td><td>600 kJ</td><td>200 kJ</td></tr></table>`;
+
+test('layout 1: a unitless Serving Size with a per 100 mL column is in mL', () => {
+  const r = read(page(layout1('300', 'mL')));
+  assert.equal(r.layout, 1);
+  assert.equal(r.unit, 'mL');
+});
+
+test('layout 1: a unitless Serving Size with a per 100 g column stays in g', () => {
+  assert.equal(read(page(layout1('300', 'g'))).unit, 'g');
+});
+
+test('layout 1: a printed Serving Size unit wins over the per-100 column', () => {
+  assert.equal(read(page(layout1('300g', 'mL'))).unit, 'g');
+});
