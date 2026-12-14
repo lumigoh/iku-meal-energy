@@ -4,7 +4,7 @@ A userscript that adds each product's per-serving energy (kJ) and serving size t
 
 On every eatiku.com.au page:
 
-- Each product card gets an **Energy Pill** at the top left of its image, such as `2,410 kJ · 400 g`. A pack with more than one serving adds a second line, such as `per serving · 2 servings`, and its tooltip gives the whole pack's energy. Where IKU's panel has a figure that doesn't add up, the pill shows the corrected one and the tooltip says what the panel printed.
+- Each product card in a product grid gets an **Energy Pill** at the top left of its image (search results are left alone), such as `2,410 kJ · 400 g`. A pack with more than one serving adds a second line, such as `per serving · 2 servings`, and its tooltip gives the whole pack's energy. Where IKU's panel has a figure that doesn't add up, the pill shows the corrected one and the tooltip says what the panel printed.
 - `… kJ` means the product page is still loading. `? kJ` means it couldn't be loaded or read; the tooltip says why. Products with no Nutrition Panel (merch, gift cards, curated sets) get no pill.
 - The **Site Badge** moves to the bottom of the image, to the right of the **Diet Label** (or just above it on narrow cards), as "Top" (was "Best Seller"), "Air-fry" (was "Air Fryer") or "New".
 
