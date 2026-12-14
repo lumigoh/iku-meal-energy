@@ -114,7 +114,7 @@ The renamed **Site Badge** is a site element. Only the text node that reads "Bes
 | `Intl.NumberFormat('en-AU')` | Thousands separators that don't depend on the browser's language | Brief (`2,410`) |
 | Node active LTS with `node:test` and `node:assert` | Tests use Node's built-in runner | Brief |
 | linkedom (devDependency only) | A DOM for Node tests | 0005 |
-| GitHub Actions | CI for the private repo `iku-meal-energy` | Brief |
+| GitHub Actions | CI for the repo `iku-meal-energy` | Brief |
 | MIT licence | Brief | Brief |
 
 ## 4. UI
@@ -435,7 +435,7 @@ Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture RE
 
 ## 7. Packaging and CI
 
-- **Packaging:** none. The deliverable is `iku-meal-energy.user.js` at the repo root. Install it by opening the local file in Violentmonkey or Tampermonkey, or by pasting it into a new script. Updates work the same way: replace the script. There is no `@updateURL` or `@downloadURL` while the repo is private (brief). `@version` follows semver and must equal `package.json`'s `version` (lint). Releases are git tags `vX.Y.Z`.
+- **Packaging:** none. The deliverable is `iku-meal-energy.user.js` at the repo root. Install it from its raw GitHub URL (README): the manager remembers that address and checks it for updates. Opening the local file or pasting it into a new script still works, without updates. There is no `@updateURL` or `@downloadURL` in the header (brief). `@version` follows semver and must equal `package.json`'s `version` (lint). Releases are git tags `vX.Y.Z`.
 - **CI:** GitHub Actions `ci.yml`, on push and pull request.
   - Matrix: `ubuntu-latest`, `windows-latest` and `macos-latest` × Node active LTS and maintenance LTS.
   - Steps: checkout, setup-node with npm cache, `npm ci`, `bash scripts/check`.
@@ -461,7 +461,7 @@ Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture RE
 | linkedom behaves differently from real browsers | Medium | Medium | Panel parsing (`textContent`, whitespace, entities), DOM structure and mutation counts are all tested on linkedom, which is not a browser. Fixtures are raw server HTML (M1), and the live checks G2–G4 at M5 confirm the browser reads the same figures. Layout and behaviour are checked live (M5–M8). |
 | A **Panel Error** correction fires on a correct panel | Low | Medium | 10% tolerance, the Calories cross-check, and the tooltip always says when a correction was made. |
 | A stale cache hides a recipe change for up to 7 days | Medium | Low | Accepted by the brief. "Clear kJ cache" forces a refresh. |
-| **Licensing: fixtures.** Saved IKU pages are IKU's copyrighted content. | High that they're needed | Medium if the repo goes public | Trim fixtures to `<main>` plus the head elements used. The repo is private. Before making it public, cut fixtures down to the nutrition section or replace them with synthetic panels. |
+| **Licensing: fixtures.** Saved IKU pages are IKU's copyrighted content. | High that they're needed | Medium if the repo goes public | Fixtures keep only what the tests read: for product pages the head identity tags and the Nutrition Panel block, for cards no blurbs or image URLs (`scripts/trim-fixture.mjs`, #24). Done before the repo went public. |
 | **Licensing: dependencies.** linkedom is ISC. | — | Low | Compatible with MIT. Dev-only and never shipped (ADR 0005). Check its licence whenever the lockfile changes. |
 | The site's badge text is deliberately rewritten and might be "fixed back" | Low | Low | ADR 0003 says don't. G6 checks it. |
 
@@ -475,6 +475,6 @@ Fixtures are trimmed copies of real pages (see Risks: licensing). The fixture RE
 | Which product-identity marker IKU's pages carry (`canonical` or `og:type`) | M1 fixture capture |
 | Whether any real panel lacks a **Serving Size** (today it would show `? kJ`; if one does, decide how the pill shows it) | M1 fixture capture; G1 at M5 |
 | Whether a real search-result row can be captured for the "left alone" test; if not, a synthetic row | M5 |
-| An `@updateURL` if the repo goes public | A new ADR at that time (brief, Constraints) |
+| An `@updateURL` or `@downloadURL` in the header | A new ADR (brief, Constraints). Not needed so far: managers update from the install URL (#24). |
 | Sorting or filtering the menu by energy | Non-goal for v1; a new brief section and ADR if wanted |
 | Reporting the three Panel Errors to IKU | The user, outside this project (brief) |
