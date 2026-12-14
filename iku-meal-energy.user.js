@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IKU Meal Energy
 // @namespace    iku-meal-energy
-// @version      1.0.1
+// @version      1.0.2
 // @description  Adds per-serving kJ and serving size to eatiku.com.au product cards.
 // @license      MIT
 // @match        https://eatiku.com.au/*
@@ -387,8 +387,8 @@ const loader = (() => {
 // div.byp-card.product-card; search-result rows (div.product-card--list) are not Cards. The
 // pill is span.byp-badge.ikue-pill, first in the card's .byp-card__badges (created as
 // div.byp-card__badges.ikue-badges when the card has none), with one span.ikue-pill__line
-// per line and the tooltip in its title. process shows "… kJ" only while a card has no
-// pill yet, then the loaded result. Every write compares first, so processing a card that
+// per line and the tooltip in its title. process shows "… kJ" on new or cloned cards
+// and when the handle changes. Every write compares first, so processing a card that
 // is already right makes no DOM mutations (P6). Elements come from card.ownerDocument.
 // onMutations processes each Card a batch of MutationRecords added or changed, once, and
 // ignores our own writes (PLAN §2): records inside the pill, attribute records on
@@ -401,11 +401,12 @@ const loader = (() => {
 // had one, its Diet Label goes back where it was, and the row goes once it is empty.
 const cards = (() => {
   const CARD = 'div.byp-card.product-card';
-  // Tabs, filters and sort hide or move the same Card elements (checked live, M6), so the
-  // observer only has to catch Cards that are added or rebuilt (childList), and text edited in
-  // place (characterData: a moved Site Badge set back to "Best Seller" through its text node,
-  // P9). Not attributes: the site's wishlist widget rewrites hundreds of them on every click.
-  const OBSERVE = { childList: true, characterData: true, subtree: true };
+  // Watch rebuilt Cards, in-place badge text edits (P9) and product changes. Filtering
+  // attributes avoids the hundreds of unrelated writes from the wishlist widget.
+  const OBSERVE = {
+    childList: true, characterData: true, subtree: true,
+    attributes: true, attributeFilter: ['data-handle'],
+  };
   const OURS = '.ikue-pill, .ikue-badges, .ikue-bottom';
   const PILL_CLASS = 'byp-badge ikue-pill';
   const LINE_CLASS = 'ikue-pill__line';
@@ -546,20 +547,17 @@ const cards = (() => {
     for (const badge of badges) rename(badge);
   }
 
-  function create({ load }) {
-    // The handle each card last showed a result for. A card whose result is 'none' has no
-    // pill, and must not get "… kJ" again on the next pass: inserting and removing it would
-    // be mutations, the observer would see them, and process the card again, for ever.
-    const shown = new WeakMap();
+  // The last result belongs to the Card element, even if a new view processes it.
+  // A 'none' result must stay pill-free on the next pass to avoid an observer loop.
+  const shown = new WeakMap();
 
+  function create({ load }) {
     function process(card) {
       moveBadge(card);
       const handle = handleOf(card);
       if (!handle) return Promise.resolve();
-      // "… kJ" for a Card with nothing shown yet, and for one the site has pointed at another
-      // product, so the old product's figures don't stay on it while the new one loads.
-      const was = shown.get(card);
-      if (was !== handle && (was !== undefined || !card.querySelector('.ikue-pill'))) {
+      // A cloned Card may have another product's pill but no entry in shown.
+      if (shown.get(card) !== handle) {
         render(card, format.pill({ kind: 'loading' }));
       }
       return Promise.resolve(load(handle)).then((state) => {

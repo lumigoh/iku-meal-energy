@@ -128,7 +128,9 @@ test('main attaches one MutationObserver on document.body that gives fresh cards
   const [observer] = calls.observers;
   assert.equal(observer.observed.length, 1);
   assert.ok(observer.observed[0].target === document.body, 'observes document.body');
-  assert.deepEqual({ ...observer.observed[0].options }, { childList: true, characterData: true, subtree: true });
+  const { attributeFilter, ...options } = observer.observed[0].options;
+  assert.deepEqual(options, { childList: true, characterData: true, subtree: true, attributes: true });
+  assert.deepEqual([...attributeFilter], ['data-handle']);
 
   // The site rebuilds a card: an unprocessed copy replaces the processed one.
   const old = [...document.querySelectorAll('.byp-card.product-card')]

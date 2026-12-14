@@ -51,8 +51,9 @@ The whole script is one file with labelled sections. Each section is a small set
 
 **Export guard.** The file ends with `if (typeof GM_info !== 'undefined') main(); else if (typeof module === 'object' && module.exports) module.exports = {…};`. The script therefore starts only inside a userscript manager, even if a page happens to define `module`, and Node only ever gets the exports.
 
-**Data flow.** `main` finds the cards. `cards` reads each card's `a.byp-card__image-link[data-handle]` and shows `… kJ` only if the card has no pill yet, then calls `loader.load(handle)`. A pill that already shows a result is left alone until the new result arrives, and the compare-before-write rule makes an unchanged result a no-op.
+**Data flow.** `main` finds the cards. `cards` reads each card's `a.byp-card__image-link[data-handle]` and shows `… kJ` on a new or cloned card or when its handle changes, then calls `loader.load(handle)`. A second pass for the same handle leaves the existing result in place.
 - If the handle is cached, the loader returns the cached result.
+- If this loader has already seen a load failure for the handle, it returns that failure.
 - If a request for the handle is already in flight, it returns that same promise. Two cards for one product, or the observer re-running, make one request.
 - Otherwise it queues `fetch(new URL('/products/' + handle, origin))`, calls `parseHtml(text)`, then runs `panel` and `correct`, and caches the result.
 
@@ -66,14 +67,14 @@ Anything else (a bot challenge, a password page, a redirect) is a load failure w
 
 **Rate limiting.** On a 429 the loader waits `Retry-After` seconds, capped at 10 s (2 s if the header is missing or unreadable), then tries once more. A second 429 is a load failure: "Site is rate-limiting (429)".
 
-**What gets cached.** `ok`, `none` and `unreadable` results from a real product page are cached. Load failures (network errors, non-2xx, not a product page, repeated 429) are never cached, so they show `? kJ` with the reason and are tried again on the next visit. Each entry carries `CACHE_VERSION`. Changing the parser or the correction rules bumps it, so an updated script reads every panel again.
+**What gets cached.** `ok`, `none` and `unreadable` results from a real product page are cached. Load failures (network errors, non-2xx, not a product page, repeated 429) stay in memory for the page and show `? kJ` with the reason. They never enter GM storage. Clearing GM storage leaves them in memory until the next visit, when the loader tries again. Each entry carries `CACHE_VERSION`. Changing the parser or the correction rules bumps it, so an updated script reads every panel again.
 
 **Storage.** There is one GM value per product, `kj:<handle>` → `{v, at, result}`. "Clear kJ cache" deletes every `kj:` key it finds with `GM_listValues`. Per-key storage keeps two open tabs from overwriting each other's results.
 
-**Keeping up with the page.** `main` attaches a `MutationObserver` on `document.body` to `cards.onMutations(records)`, which runs `cards.process` on any card that is added or changed. The handler and its ignore rule live in `cards`, which is exported, so tests call `cards.onMutations` directly; `main` only creates and attaches the observer. Tabs, filters and sort can re-render cards or show hidden ones, and the site's own scripts may put badges back. (Checked live in M6: on the BYOP page and the home page, tabs, filters and sort hide or move the same card elements, and `/collections/all` pages with plain links. The observer is the safety net for cards the site does add or rebuild.) It observes `childList` and `characterData` in the subtree (`cards.OBSERVE`), not attributes: the site's wishlist widget rewrites hundreds of attributes per click. `characterData` catches a moved **Site Badge** whose text node is edited in place (M7 review); `childList` alone only sees text replaced through `textContent`. Three things stop the observer looping:
+**Keeping up with the page.** `main` attaches a `MutationObserver` on `document.body` to `cards.onMutations(records)`, which runs `cards.process` on any card that is added or changed. The handler and its ignore rule live in `cards`, which is exported, so tests call `cards.onMutations` directly; `main` only creates and attaches the observer. Tabs, filters and sort can re-render cards or show hidden ones, and the site's own scripts may put badges back. (Checked live in M6: on the BYOP page and the home page, tabs, filters and sort hide or move the same card elements, and `/collections/all` pages with plain links. The observer is the safety net for cards the site does add or rebuild.) It observes `childList`, `characterData` and changes to the `data-handle` attribute in the subtree (`cards.OBSERVE`). The attribute filter excludes unrelated wishlist changes. `characterData` catches a moved **Site Badge** whose text node is edited in place (M7 review); `childList` alone only sees text replaced through `textContent`. Three things stop the observer looping:
 1. `cards.process` writes nothing when the card is already right (compare before every write, move only what isn't in place).
 2. Mutations inside the pill (`.ikue-pill`), attribute changes on the `ikue-bottom` row itself, and records that only add our own pill, badges container or `ikue-bottom` row are ignored.
-3. `… kJ` shows only on a card that has no pill and hasn't shown a result for its handle yet. A card whose result is `none` has no pill; without this, every pass would insert `… kJ` and remove it again, and the removal would set the observer off once more. Changes to the moved **Site Badge** and **Diet Label** are *not* ignored: if the site rewrites the badge in place, the next pass renames it again (P9). Rule 1 keeps that pass from looping.
+3. `… kJ` shows if the last result on this card was for a different handle or the card has no recorded result yet. Rendering the same loading pill twice makes no additional writes. A card whose result is `none` has no pill; without this, every pass would insert `… kJ` and remove it again, and the removal would set the observer off once more. Changes to the moved **Site Badge** and **Diet Label** are *not* ignored: if the site rewrites the badge in place, the next pass renames it again (P9). Rule 1 keeps that pass from looping.
 
 The renamed **Site Badge** is a site element. Only the text node that reads "Best Seller" or "Air Fryer" is rewritten, so a second pass leaves it alone, and anything else in the badge (an icon, say) stays.
 
@@ -370,7 +371,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 - **Pass/fail:**
   - `node --test test/cards.test.mjs` passes:
     - processing inserts exactly one `.ikue-pill` into `.byp-card__badges`, with class `byp-badge`
-    - processing again leaves one, and a second pass on a card that already shows a result never shows `… kJ`
+    - processing again leaves one, and a second pass for the same handle on a card that already shows a result never shows `… kJ`
     - a Sago Cup card whose title says "(6 Pack)", given the Sago Cup fixture's result, shows no line 2 and no "Whole pack" line
     - a card with no Site Badge (and no `.byp-card__badges`) gets one pill top-left, in a created container
     - `kind 'none'` leaves no pill
@@ -384,7 +385,7 @@ Each milestone is one Issue and one PR. `scripts/check` must pass locally and in
 ### M6: Keeping up with the page
 
 - **Goal:** pills survive tabs, filters and sort, and appear on the home page and `/collections/all`.
-- **Scope:** `cards.onMutations` with its "ignore our own mutations" rule, attaching it with a `MutationObserver` in `main`, and the compare-before-write and "`… kJ` only on a new pill" rules.
+- **Scope:** `cards.onMutations` with its "ignore our own mutations" rule, attaching it with a `MutationObserver` in `main`, and the compare-before-write and "`… kJ` on new cards and handle changes" rules.
 - **Out of scope:** badges (M7).
 - **Pass/fail:**
   - `node --test test/cards.test.mjs` passes the new cases:

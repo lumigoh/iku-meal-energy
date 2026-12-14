@@ -289,8 +289,8 @@ async function recordsDuring({ document, MutationObserver }, op) {
 
 const record = (fields) => ({ type: 'childList', addedNodes: [], removedNodes: [], attributeName: null, ...fields });
 
-test('OBSERVE watches added and removed nodes and text edits in the whole subtree, not attributes', () => {
-  assert.deepEqual(cards.OBSERVE, { childList: true, characterData: true, subtree: true });
+test('OBSERVE watches added and removed nodes and text edits and only the data-handle attribute in the subtree', () => {
+  assert.deepEqual(cards.OBSERVE, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ['data-handle'] });
 });
 
 test('processing every Card a second time makes no DOM mutations (P6)', async () => {
@@ -443,6 +443,44 @@ test('a card that shows a result and is pointed at another product shows … kJ 
   release(RESULTS['maple-kick-snack-mix']);
   await Promise.all([done, again]);
   assert.match(card.querySelector('.ikue-pill').textContent, /^852 kJ/);
+});
+
+test('changing only data-handle and switching back ignores a late result and preserves none', async () => {
+  const p = page();
+  const first = 'the-real-food-club-cap';
+  const other = 'maple-kick-snack-mix';
+  const card = p.card(first);
+  const link = card.querySelector('a.byp-card__image-link');
+  const slow = manualLoad();
+  const view = cards.create({ load: (h) => h === first ? RESULTS[h] : slow.load(h) });
+  await view.process(card);
+  const change = (h) => recordsDuring(p, () => link.setAttribute('data-handle', h));
+  const pending = view.onMutations(await change(other));
+  assert.equal(card.querySelector('.ikue-pill').textContent, '… kJ');
+  await view.onMutations(await change(first));
+  assert.equal(pillOf(card).length, 0);
+  slow.answer(other, RESULTS[other]);
+  await pending;
+  assert.equal(pillOf(card).length, 0);
+  assert.equal(await mutationsDuring(p, () => view.process(card)), 0);
+});
+
+test('a clone with an inherited pill hides the old figures until its new handle loads', async () => {
+  const p = page();
+  const first = 'rich-mushroom-super-spinach-fettuccine';
+  const other = 'maple-kick-snack-mix';
+  const card = p.card(first);
+  const slow = manualLoad();
+  const view = cards.create({ load: (h) => h === first ? RESULTS[h] : slow.load(h) });
+  await view.process(card);
+  const clone = card.cloneNode(true);
+  clone.querySelector('a.byp-card__image-link').setAttribute('data-handle', other);
+  const pending = view.onMutations(await recordsDuring(p, () => p.document.body.appendChild(clone)));
+  assert.equal(clone.querySelector('.ikue-pill').textContent, '… kJ');
+  slow.answer(other, RESULTS[other]);
+  await pending;
+  assert.match(clone.querySelector('.ikue-pill').textContent, /^852 kJ/);
+  assert.match(card.querySelector('.ikue-pill').textContent, /^2,410 kJ/);
 });
 
 test('with a live linkedom observer, a fresh card gets its pill and the observer goes quiet', async () => {
