@@ -60,7 +60,7 @@ No reference code: built from scratch.
 - Search-result pages.
 - Mobile browsers.
 - Editing the cart or ordering.
-- Auto-update URL (the repo is private; see Constraints).
+- An update URL in the script header (updates come from the install URL; see Constraints).
 
 ## Constraints
 - One plain JavaScript `.user.js` file, no build step.
@@ -68,7 +68,7 @@ No reference code: built from scratch.
 - Panel-reading logic tested with Node's built-in test runner against saved copies of real product pages, never the live site.
 - Only reads pages from eatiku.com.au, the site I'm already on; sends no data anywhere else.
 - No hard-coded product lists or kJ values: everything comes from the live site.
-- MIT licence. Private GitHub repo `iku-meal-energy`. Manual install and updates (open or paste the local `.user.js`); no update URL in the script header. The repo may go public later, which would allow an update URL.
+- MIT licence. Public GitHub repo `iku-meal-energy` (private until 1.0.2). Install from the raw GitHub URL of the `.user.js`: the manager remembers that address and checks it for updates, so there's no update URL in the script header. Opening or pasting the local file still works, without updates.
 
 ## Reference material
 - No reference code.

@@ -14,22 +14,21 @@ The figures come from each product's own page on eatiku.com.au, at most 4 pages 
 
 You need a desktop browser (Firefox or a Chromium-based browser) with [Violentmonkey](https://violentmonkey.github.io/) or [Tampermonkey](https://www.tampermonkey.net/).
 
-There is no update URL while the repo is private, so install and update by hand:
-
-1. Get `iku-meal-energy.user.js` from this repo.
-2. Install it in one of these ways:
-   - **Open the file:** drag `iku-meal-energy.user.js` into the browser, or open it with `file://`. The manager shows its install page; click **Install** (Violentmonkey also needs "Allow access to file URLs" for the extension in Chromium).
-   - **Paste it:** in the manager's dashboard, create a new script, replace its contents with the whole file, and save.
+1. Open **<https://raw.githubusercontent.com/lumigoh/iku-meal-energy/main/iku-meal-energy.user.js>**. The manager shows its install page.
+2. Click **Install**.
 3. Reload eatiku.com.au.
+
+Use only one manager for this script: with both running it, every card gets two pills.
+
+**Without the link:** download `iku-meal-energy.user.js` from this repo and drag it into the browser (Violentmonkey in a Chromium browser also needs "Allow access to file URLs" for the extension). Or, in the manager's dashboard, create a new script, paste the whole file over its contents, and save. A copy installed this way doesn't update itself.
 
 ## Update
 
-Replace the script with the new file:
+Installed from the link, the script updates itself: the manager remembers the address and checks it for a newer `@version`, on its own schedule (about once a day by default). To update now, use the manager's "Check for updates" (Violentmonkey: the script's update button in the dashboard; Tampermonkey: Utilities › Check for userscript updates), or open the link again and click **Update**.
 
-- **Re-paste it:** open the installed script in the manager's editor, select everything, paste the whole new file over it, and save.
-- **Or open the new file** as in Install; the manager offers to reinstall or update it over the old one.
+A copy installed from a file or pasted by hand: open the link and click **Install**, or paste the new file over the old one.
 
-Then reload eatiku.com.au. Check that the version in the manager's dashboard matches the `@version` in the new file. Cached results carry over. A release that changes how panels are read or corrected also bumps the cache version, so older cached results are ignored.
+Then reload eatiku.com.au. The manager's dashboard shows the installed version. Cached results carry over. A release that changes how panels are read or corrected also bumps the cache version, so older cached results are ignored.
 
 ## Clear kJ cache
 

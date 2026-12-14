@@ -1,6 +1,6 @@
 # Test fixtures
 
-Saved copies of IKU's pages, for tests only. They are IKU's content: the repo is private, and before it goes public they must be cut down to the nutrition section or replaced with synthetic panels (PLAN §8).
+Cut-down copies of IKU's pages, for tests only. The repo is public, so they hold only what the tests read: no product descriptions, reviews, images or other IKU copy (PLAN §8). Every fixture was cut down on 2026-12-14 (#24); the cut changed no test result.
 
 Never edit a fixture once it's committed. When IKU changes a layout, capture a new one and add a row here.
 
@@ -15,7 +15,7 @@ curl -sL https://eatiku.com.au/products/<handle> -o /tmp/<handle>.html
 node scripts/trim-fixture.mjs /tmp/<handle>.html test/fixtures/products/<handle>.html
 ```
 
-`scripts/trim-fixture.mjs` keeps the `link[rel=canonical]` and `meta[property="og:type"]` tags from `<head>`, and the `<main>…</main>` slice, copied as strings. The file name is the product handle. The F5 lint reads handles and kJ figures from every file here, so none of them can be hard-coded in the script.
+`scripts/trim-fixture.mjs` keeps the `link[rel=canonical]` and `meta[property="og:type"]` tags from `<head>`, copied as strings, and inside `<main>` only the block holding the Nutrition Panel: the parent of each heading that starts with "Nutrition" (the panel heading, the table and the allergen advice). A page without one keeps an empty `<main>`. It refuses a page it can't cut safely (kJ figures with no such heading, or a block over 40 KB): cut that one by hand. The file name is the product handle. The F5 lint reads handles and kJ figures from every file here, so none of them can be hard-coded in the script.
 
 If curl gets `429 local_rate_limited` (`Retry-After: 60`), slow down. A VPN made it much worse on 2026-12-13: on a normal connection, 12 requests a minute were fine.
 
@@ -64,7 +64,7 @@ Hand-made, not exported from a browser: it has no cookies and only `example.test
 
 ## Cards (`cards/`)
 
-Unlike product pages, cards are processed in the live page, so this fixture is the **rendered** DOM (after the site's own scripts ran, e.g. the wishlist heart), not server HTML. Captured 2026-12-13 in a browser with no userscript running: the product grid's `outerHTML`, trimmed to the cards below in their own sections. The copy was checked byte-for-byte against the page (SHA-256 of the grid). Line endings are LF.
+Unlike product pages, cards are processed in the live page, so this fixture is the **rendered** DOM (after the site's own scripts ran, e.g. the wishlist heart), not server HTML. Captured 2026-12-13 in a browser with no userscript running: the product grid's `outerHTML`, trimmed to the cards below in their own sections. The copy was checked byte-for-byte against the page (SHA-256 of the grid). Line endings are LF. Then cut down for the public repo (#24): every `p.byp-card__desc` blurb emptied and every `src` and `data-src` value blanked, so the file has no IKU copy or image links. The tests read neither. Cut a new card fixture the same way.
 
 | File | Contents |
 |---|---|
