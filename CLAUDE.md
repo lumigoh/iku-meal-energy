@@ -32,5 +32,5 @@ Plan: `docs/PLAN.md` · Acceptance: `docs/ACCEPTANCE.md` · Decisions: `docs/adr
 - No product handles or kJ numbers from fixtures in the script: lint F5 fails on them.
 - Changing the parser or correction rules → bump `CACHE_VERSION`.
 - linkedom does no layout: sizes, overlap and stacking are checked by hand in a real browser (ACCEPTANCE Manual rows).
-- Fixtures are IKU's content; the repo is private. Before going public, cut them down (PLAN §8).
+- The repo is public: fixtures hold only what the tests read. Cut every new product page with `scripts/trim-fixture.mjs`, and strip blurbs and image URLs from card fixtures (`test/fixtures/README.md`). Never commit a full IKU page.
 - `.gitattributes` forces LF: CI runs `scripts/check` on Windows too.
