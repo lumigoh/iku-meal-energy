@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IKU Meal Energy
 // @namespace    iku-meal-energy
-// @version      1.0.0
+// @version      1.0.1
 // @description  Adds per-serving kJ and serving size to eatiku.com.au product cards.
 // @license      MIT
 // @match        https://eatiku.com.au/*
@@ -55,7 +55,7 @@ const panel = (() => {
   const LAYOUTS = [
     // 1. "Servings Per Pack S Serving Size Z Average Quantities per serving Average Quantities per 100 g Energy E kJ e kJ C Cal c Cal" (Z may lack a unit)
     layout(String.raw`Servings\s*Per\s*Pack\s*:?\s*${num('servings')}\s*Serving\s*Size\s*:?\s*${num('size')}\s*(?<unit>g|ml)?` +
-      String.raw`\s*Average\s*Quantit\w*\s*per\s*serving\s*Average\s*Quantit\w*\s*per\s*100\s*(?:g|ml)`),
+      String.raw`\s*Average\s*Quantit\w*\s*per\s*serving\s*Average\s*Quantit\w*\s*per\s*100\s*(?<per100Unit>g|ml)`),
     // 2. "S Serving Per Serving Zg Per 100g Energy EkJ ekJ Calories C Cal c Cal"
     layout(String.raw`${num('servings')}\s*Servings?\s*Per\s*Serving\s*${num('size')}\s*(?<unit>g|ml)\s*${PER_100}`),
     // 3. "Servings per pack: S Per Serving ZmL Per 100g/mL Energy EkJ ekJ"
@@ -82,7 +82,8 @@ const panel = (() => {
       servingKj: number(g.servingKj),
       per100Kj: number(g.per100Kj),
       servingSize: number(g.size),
-      unit: g.unit && g.unit.toLowerCase() === 'ml' ? 'mL' : 'g',
+      // A layout-1 Serving Size may have no unit: it is then in the per-100 column's unit.
+      unit: (g.unit || g.per100Unit || 'g').toLowerCase() === 'ml' ? 'mL' : 'g',
       sizePrinted: g.size.replace(/,/g, ''),
       servings: number(g.servings),
     };
@@ -216,7 +217,7 @@ const format = (() => {
 // never overwrite each other's results. An entry is a hit while it is under 7 days old
 // and has this CACHE_VERSION; bump CACHE_VERSION whenever panel or correct changes.
 const cache = (() => {
-  const CACHE_VERSION = 1;
+  const CACHE_VERSION = 2;
   const PREFIX = 'kj:';
   const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -274,6 +275,10 @@ const loader = (() => {
 
   function createLoader({ fetch, origin, parseHtml, cache, sleep, limit = 4 }) {
     const inFlight = new Map();
+    // Load failures are never stored, but are kept for the life of the page: a Card the site
+    // re-renders (Add to cart, +/-) must not fetch a failed page again, least of all under a
+    // 429. The next visit tries again (PLAN § 2, What gets cached).
+    const failures = new Map();
     const waiting = [];
     let running = 0;
 
@@ -341,12 +346,28 @@ const loader = (() => {
 
     function load(handle) {
       if (typeof handle !== 'string' || !HANDLE.test(handle)) return Promise.resolve(failed(NOT_PRODUCT));
-      const cached = cache.get(handle);
+      // Storage that throws (full, or the extension was reloaded) is a miss and a failed save:
+      // the result still shows, and the handle never stays in flight.
+      let cached;
+      try {
+        cached = cache.get(handle);
+      } catch {
+        cached = undefined;
+      }
       if (cached) return Promise.resolve(cached);
+      if (failures.has(handle)) return Promise.resolve(failures.get(handle));
       if (inFlight.has(handle)) return inFlight.get(handle);
       const promise = schedule(() => fetchProduct(handle)).then(({ result, cacheable }) => {
-        if (cacheable) cache.set(handle, result);
         inFlight.delete(handle);
+        if (!cacheable) {
+          failures.set(handle, result);
+        } else {
+          try {
+            cache.set(handle, result);
+          } catch {
+            // Not saved: shown anyway, and fetched again next time.
+          }
+        }
         return result;
       });
       inFlight.set(handle, promise);
@@ -535,7 +556,10 @@ const cards = (() => {
       moveBadge(card);
       const handle = handleOf(card);
       if (!handle) return Promise.resolve();
-      if (!card.querySelector('.ikue-pill') && shown.get(card) !== handle) {
+      // "… kJ" for a Card with nothing shown yet, and for one the site has pointed at another
+      // product, so the old product's figures don't stay on it while the new one loads.
+      const was = shown.get(card);
+      if (was !== handle && (was !== undefined || !card.querySelector('.ikue-pill'))) {
         render(card, format.pill({ kind: 'loading' }));
       }
       return Promise.resolve(load(handle)).then((state) => {

@@ -164,12 +164,18 @@ test('an entry older than 7 days is fetched again and stored afresh', async () =
 
 // --- A5, P5: failures, with reasons, never cached ------------------------------------------
 
+// A failure is kept for the page (a second load('x') makes no request), never stored, and
+// tried again on the next visit: a new loader with the same storage fetches it.
 async function assertFailure(reply, reason) {
-  const { site, storage, load } = setup(() => reply);
+  const { site, storage, store, load } = setup(() => reply);
   assert.deepEqual(await load('x'), { kind: 'failed', reason });
   assert.equal([...storage.keys()].some((k) => k.startsWith('kj:')), false, 'nothing cached');
-  await load('x');
-  assert.equal(site.calls.length, 2, 'tried again on the next load');
+  const calls = site.calls.length;
+  assert.deepEqual(await load('x'), { kind: 'failed', reason });
+  assert.equal(site.calls.length, calls, 'not fetched again on this page');
+  const nextVisit = loader.createLoader({ fetch: site.fakeFetch, origin: ORIGIN, parseHtml, cache: store, sleep: async () => {} });
+  await nextVisit.load('x');
+  assert.ok(site.calls.length > calls, 'tried again on the next visit');
 }
 
 test('a fetch rejection is a network failure, not cached', async () => {
@@ -261,4 +267,30 @@ test('a 429 wait keeps its slot: no other request starts meanwhile', async () =>
   assert.deepEqual(await a, { kind: 'none' });
   await settle();
   assert.equal(site.calls[2].url, `${ORIGIN}/products/b`);
+});
+
+// --- storage that throws (review #1) -------------------------------------------------------
+
+function throwingStore(which) {
+  const storage = new Map();
+  const store = cache.create({ storage, now: () => 0 });
+  return {
+    get: (h) => { if (which === 'get') throw new Error('storage'); return store.get(h); },
+    set: (h, r) => { if (which === 'set') throw new Error('storage'); return store.set(h, r); },
+  };
+}
+
+test('a cache.set that throws still gives the result, and the handle is not stuck in flight', async () => {
+  const site = fakeSite(servePage);
+  const { load } = loader.createLoader({ fetch: site.fakeFetch, origin: ORIGIN, parseHtml, cache: throwingStore('set'), sleep: async () => {} });
+  assert.deepEqual(await load('x'), { kind: 'none' });
+  assert.deepEqual(await load('x'), { kind: 'none' }, 'a later load settles too');
+  assert.equal(site.calls.length, 2, 'not saved, so fetched again');
+});
+
+test('a cache.get that throws is a miss', async () => {
+  const site = fakeSite(servePage);
+  const { load } = loader.createLoader({ fetch: site.fakeFetch, origin: ORIGIN, parseHtml, cache: throwingStore('get'), sleep: async () => {} });
+  assert.deepEqual(await load('x'), { kind: 'none' });
+  assert.equal(site.calls.length, 1);
 });
